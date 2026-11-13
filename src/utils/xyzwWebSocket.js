@@ -497,6 +497,9 @@ export function registerDefaultCommands(reg) {
       isLocked: false,
     })
 
+    // 个人功德星数（nmext_getinforesp → roleNMExt.starBossCompleteMap）
+    .register("nmext_getinfo")
+
     // 咸王宝库
     .register("matchteam_getroleteaminfo")
     .register("matchteam_getteaminfo")
@@ -1327,6 +1330,8 @@ export class XyzwWebSocketClient {
       pearl_replaceskillresp: "pearl_replaceskill",
       pearl_exchangeskillresp: "pearl_exchangeskill",
       pearl_unloadskillresp: "pearl_unloadskill",
+      // 个人功德星数
+      nmext_getinforesp: "nmext_getinfo",
       // 咸王宝库
       matchteam_getroleteaminforesp: "matchteam_getroleteaminfo",
       matchteam_getteaminforesp: "matchteam_getteaminfo",

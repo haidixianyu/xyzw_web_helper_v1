@@ -301,15 +301,17 @@
   }, APPLY_INTERVAL);
 
   // ============ 游戏内浮动控制面板 ============
-  // 账号级显隐开关: token页「⋯→隐藏图标」写 zoom_icon_enabled:{bin_id}=0 时不创建面板
+  // 显隐开关(token页「⚙脚本控制」, 对所有账号生效): zoom_icon_enabled=0 时不创建面板
+  // 兼容旧版账号级键 zoom_icon_enabled:{bin_id}=0 (全局键未设置时回退)
   // (缩放功能本身不受影响, 已启用的缩放值仍由保活轮询维持)
   function iconHiddenByAccount(key) {
     try {
+      var globalValue = readRaw(key);
+      if (globalValue === "0") return true;
+      if (globalValue === "1") return false;
       var binId = localStorage.getItem("current_bin_id") || "";
       if (!binId) return false;
-      var k = key + ":" + binId;
-      var v = readRaw(k);
-      return v === "0";
+      return readRaw(key + ":" + binId) === "0";
     } catch (e) {
       return false;
     }

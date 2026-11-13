@@ -2631,18 +2631,26 @@
       }
       
       createUI() {
-        // 账号级显隐开关: token页「⋯→隐藏❄️图标」写 snow_icon_enabled:{bin_id}=0
-        // (multi-game 下开关写在顶层窗口, 回退读 window.top; 下次打开游戏生效)
+        // 显隐开关(token页「⚙脚本控制」, 对所有账号生效): snow_icon_enabled=0 时隐藏 ❄️ 图标
+        // 兼容旧版账号级键 snow_icon_enabled:{bin_id}=0 (全局键未设置时回退)
         let hideSnowIcon = false;
         try {
-          const binId = localStorage.getItem('current_bin_id') || '';
-          if (binId) {
-            const key = 'snow_icon_enabled:' + binId;
-            let v = localStorage.getItem(key);
-            if (v === null && window.top !== window) {
-              try { v = window.top.localStorage.getItem(key); } catch (e) {}
+          let v = localStorage.getItem('snow_icon_enabled');
+          if (v === null && window.top !== window) {
+            try { v = window.top.localStorage.getItem('snow_icon_enabled'); } catch (e) {}
+          }
+          if (v === '0') {
+            hideSnowIcon = true;
+          } else if (v !== '1') {
+            const binId = localStorage.getItem('current_bin_id') || '';
+            if (binId) {
+              const key = 'snow_icon_enabled:' + binId;
+              let legacy = localStorage.getItem(key);
+              if (legacy === null && window.top !== window) {
+                try { legacy = window.top.localStorage.getItem(key); } catch (e) {}
+              }
+              hideSnowIcon = (legacy === '0');
             }
-            hideSnowIcon = (v === '0');
           }
         } catch (e) {}
 

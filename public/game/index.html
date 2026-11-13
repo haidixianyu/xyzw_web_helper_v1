@@ -60,17 +60,21 @@
     <script src="manifest-override.js?v=1017b" charset="utf-8"></script>
     <script src="patch.decrypted_readable.js?v=1017b" charset="utf-8"></script>
     <script src="ws-capture.js?v=1017b" charset="utf-8"></script>
+    <!-- 抓取脚本只在 AI之王 的本地脚本目录加载, 不再注入 v1 页面(避免悬浮条遮挡 v1 的「模拟」按钮) -->
+    <!-- 模拟推关: 必须与 ws-capture 一样早于游戏 bundle 加载, 才能包装 __require 捕获协议模块
+         (脚本内部按 token页「⚙脚本控制」的 sim_battle_enabled 自判, 关闭时不挂钩) -->
+    <script src="sim-battle-optimized.js?v=1017y" charset="utf-8"></script>
     <script src="src/settings.a1489.js?v=1017b" charset="utf-8"></script>
     <script src="game-defines.1653c.js?v=1017b" charset="utf-8"></script>
     <script src="official-version-sync.js?v=1017b" charset="utf-8"></script>
     <script src="main.2a00e.js?v=1017b" charset="utf-8"></script>
     <script src="cocos2d-js-min.a5841.js?v=1017b" charset="utf-8"></script>
-    <script src="xh.js?v=1017b" charset="utf-8"></script>
+    <script src="xh.js?v=1017c" charset="utf-8"></script>
     <script src="sh1.js?v=1017b" charset="utf-8"></script>
     <script src="bin-tool-drag-patch.js?v=1017b" charset="utf-8"></script>
     <script src="nightmare-skip.js?v=1017b" charset="utf-8"></script>
-    <script src="map-zoom.js?v=1017b" charset="utf-8"></script>
-    <script src="peach-auto.js?v=1017b" charset="utf-8"></script>
+    <script src="map-zoom.js?v=1017c" charset="utf-8"></script>
+    <script src="peach-auto.js?v=1017c" charset="utf-8"></script>
     <script src="diagnose_require.js?v=1017b" charset="utf-8"></script>
     <script type="text/javascript">
       (function () {

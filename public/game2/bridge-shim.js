@@ -178,10 +178,9 @@
 
   // ---- 功能脚本: 雪花(脚本管理器) ----
   // 与 v1 共用同一份 ../game/xh.js(同源, 避免重复维护)。
-  // 展示受 token 页的账号级开关控制: 「⋯→关闭❄️图标」会写
-  // snow_icon_enabled:<binId> = "0", 此时直接不加载; 缺省或 "1" 时加载。
-  // (批量模式下开关写在顶层窗口, 回退读 window.top)
-  var SNOW_SCRIPT_URL = "../game/xh.js?v=1017b";
+  // 展示受 token 页「⚙脚本控制」的全局开关控制: snow_icon_enabled=0 时不加载
+  // (所有账号生效; 缺省时回退旧账号级键 snow_icon_enabled:{binId})
+  var SNOW_SCRIPT_URL = "../game/xh.js?v=1017c";
   var snowScriptPromise = null;
 
   function readAccountFlag(key) {
@@ -209,9 +208,15 @@
   function loadSnowflake() {
     if (snowScriptPromise) return snowScriptPromise;
 
+    // 显隐开关(token页「⚙脚本控制」, 对所有账号生效): snow_icon_enabled=0 时不加载
+    // 兼容旧版账号级键 snow_icon_enabled:{binId}=0 (全局键未设置时回退)
+    var snowFlag = readAccountFlag("snow_icon_enabled");
     var binId = resolveCurrentBinId();
-    if (binId && readAccountFlag("snow_icon_enabled:" + binId) === "0") {
-      log("雪花: 当前账号已关闭, 跳过加载 (binId:", binId.slice(0, 10), ")");
+    var snowHidden =
+      snowFlag === "0" ||
+      (snowFlag !== "1" && binId && readAccountFlag("snow_icon_enabled:" + binId) === "0");
+    if (snowHidden) {
+      log("雪花: 已关闭, 跳过加载");
       snowScriptPromise = Promise.resolve(false);
       return snowScriptPromise;
     }
@@ -265,9 +270,9 @@
   // ---- 功能脚本: 盐场/蟠桃 视野缩放 ----
   // 与 v1 共用 ../game/map-zoom.js, 机制完全一致:
   //  - 开关/缩放值: map_zoom_enabled_v1 / map_zoom_scale_v1 (游戏内 🔍 面板实时调节)
-  //  - 账号级图标显隐: zoom_icon_enabled:{账号id}=0 (token页「⋯→🔍缩放图标」)
+  //  - 图标显隐: zoom_icon_enabled=0 (token页「⚙脚本控制」全局开关, 所有账号生效)
   // 始终加载: 缩放状态由脚本内部 1s 保活轮询维持, 面板可随时开关(v1 同款行为)
-  var MAP_ZOOM_SCRIPT_URL = "../game/map-zoom.js?v=1017b";
+  var MAP_ZOOM_SCRIPT_URL = "../game/map-zoom.js?v=1017c";
   var mapZoomScriptPromise = null;
 
   function loadMapZoom() {
@@ -282,8 +287,8 @@
   // ---- 功能脚本: 自动蟠桃 ----
   // 与 v1 共用 ../game/peach-auto.js, 机制完全一致:
   //  - 面板/自动化由脚本自身管理(选项存 XYZW_PEACH_AUTO_BOARD_OPTIONS_V2)
-  //  - 账号级图标显隐: peach_icon_enabled:{账号id}=0 (token页「⋯→🍑蟠桃图标」)
-  var PEACH_AUTO_SCRIPT_URL = "../game/peach-auto.js?v=1017b";
+  //  - 图标显隐: peach_icon_enabled=0 (token页「⚙脚本控制」全局开关, 所有账号生效)
+  var PEACH_AUTO_SCRIPT_URL = "../game/peach-auto.js?v=1017c";
   var peachAutoScriptPromise = null;
 
   function loadPeachAuto() {

@@ -28,10 +28,35 @@
   // 雪花运行时提供 unsafeWindow; 兜底用 window
   var W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
 
+  // 日志同时写 console 与面板内消息区: 面板在游戏 iframe 里, 用户一般不切 console
+  // 执行上下文, 只看 console 会以为「点了没反应」。
   function log() {
     var a = Array.prototype.slice.call(arguments);
     a.unshift(LOG_PREFIX);
     console.log.apply(console, a);
+    try {
+      if (typeof PANEL !== 'undefined' && PANEL && PANEL.msg) PANEL.msg(a.slice(1).join(' '));
+    } catch (e) {}
+  }
+
+  // 调试: 紧凑描述对象结构(字段名+类型, 不展开大对象), 用于定位响应里 battleData 的真实路径。
+  function brief(v, depth) {
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    var t = typeof v;
+    if (t !== 'object') return t === 'string' ? 'str(' + v.length + ')' : t;
+    if (Array.isArray(v)) return 'Array(' + v.length + ')';
+    var keys = [];
+    try { keys = Object.keys(v); } catch (e) { return 'object'; }
+    var parts = [];
+    var n = Math.min(keys.length, depth > 0 ? 12 : 6);
+    for (var i = 0; i < n; i++) {
+      var k = keys[i], val;
+      try { val = v[k]; } catch (e) { val = undefined; }
+      parts.push(k + ':' + (depth > 0 ? brief(val, depth - 1) : (val === null ? 'null' : typeof val)));
+    }
+    if (keys.length > n) parts.push('…+' + (keys.length - n));
+    return '{' + parts.join(',') + '}';
   }
 
   // ======================= 0) 游戏通道桥 (原: electronAPI / getGameWs / ensureWsSendAsync) =======================
@@ -61,7 +86,13 @@
 
         var origSend = proto.send;
         proto.send = function (e) {
-          try { client = this; } catch (_) {}
+          try {
+            client = this;
+            // 记录游戏自己发出的战斗类请求参数(用于校准主动请求要带哪些字段)
+            if (e && typeof e.cmd === 'string' && e.cmd.indexOf('fight_') === 0) {
+              WS.lastSent = { cmd: e.cmd, params: brief(e.params || e, 1) };
+            }
+          } catch (_) {}
           return origSend.apply(this, arguments);
         };
         if (typeof proto.sendAsync === 'function') {
@@ -79,7 +110,10 @@
             if (e && e.cmd && !(typeof e.cmd === 'string' && e.cmd.indexOf('_sys/') === 0)) {
               var data = null;
               try { data = e.rawData; } catch (_) {}   // getter: 已解码的响应体
-              WS.feed({ cmd: e.cmd, code: e.code, data: data === undefined ? null : data });
+              var pack = { cmd: e.cmd, code: e.code, data: data === undefined ? null : data };
+              // 只对战斗类包记录原始结构(doReceive 是热路径, 其余包不做任何额外开销)
+              if (typeof e.cmd === 'string' && e.cmd.indexOf('fight_') === 0) pack.raw = brief(e, 1);
+              WS.feed(pack);
             }
           } catch (_) {}
           return origRecv.apply(this, arguments);
@@ -291,6 +325,10 @@
     // 桥接层把 doReceive 的响应回灌进来 (原: gameResults / mapId)
     feed: function (m) {
       if (!m) return;
+      if (m.raw) WS.lastRaw = m;
+      if (m.raw && (m.data === null || m.data === undefined)) {
+        log('战斗响应无数据: ' + m.cmd + ' code=' + m.code + ' 原始包=' + m.raw);
+      }
       if (m.data && typeof m.data === 'object' && m.data.mapId !== undefined) SESSION.mapId = m.data.mapId;
       REQ.resolve(m.cmd, m.data, m.code);
       BATTLE.observe(m.cmd, m.data);
@@ -389,6 +427,7 @@
         BATTLE.battleTime = Number(bt) || 0;
         log('捕获战斗数据: 关卡=' + BATTLE.lastLevel + ' 时长=' + BATTLE.battleTime + 's' +
             (BATTLE.lastInput ? ' battleData✓' : ' battleData✗'));
+        if (!BATTLE.lastInput) log('calc 响应结构: ' + brief(data, 1));
       } else if (c.indexOf('fight_level') >= 0) {
         var win = pickField(data, ['success', 'isWin']);
         if (win !== undefined) {
@@ -402,7 +441,9 @@
     fetchInput: function () {
       return REQ.call('fight_calcleveltime', {}, 15000).then(function (resp) {
         BATTLE.observe('fight_calcleveltimeresp', resp.data);
-        if (!BATTLE.lastInput) throw new Error('响应里没有 battleData');
+        if (!BATTLE.lastInput) {
+          throw new Error('响应里没有 battleData (code=' + resp.code + ', 结构=' + brief(resp.data, 1) + ')');
+        }
         return BATTLE.lastInput;
       });
     }
@@ -583,8 +624,14 @@
       '#' + PANEL_ID + '{position:fixed;z-index:2147483000;width:260px;background:#1e2229;color:#e6e6e6;',
       'border:1px solid #3a4150;border-radius:8px;font:12px/1.6 system-ui,"Microsoft YaHei";box-shadow:0 6px 20px rgba(0,0,0,.45);user-select:none}',
       '#' + PANEL_ID + ' .sb-hd{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:#252b35;cursor:move;border-radius:8px 8px 0 0}',
+      '#' + PANEL_ID + ' .sb-hd .sb-ops{display:flex;align-items:center;gap:2px}',
       '#' + PANEL_ID + ' .sb-bd{padding:10px}',
+      '#' + PANEL_ID + '.sb-collapsed .sb-bd{display:none}',
+      '#' + PANEL_ID + '.sb-collapsed{width:auto;min-width:96px}',
+      '#' + PANEL_ID + ' .sb-min{cursor:pointer;padding:0 5px;color:#9aa4b2;font-weight:700}',
       '#' + PANEL_ID + ' .sb-close{cursor:pointer;padding:0 4px;color:#9aa4b2}',
+      '#' + PANEL_ID + ' .sb-msg{margin-top:8px;padding-top:5px;border-top:1px dashed #3a4150;max-height:78px;overflow:auto;',
+      'color:#9fb0c7;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all}',
       '#' + PANEL_ID + ' .sb-btn{display:inline-block;margin:2px 4px 2px 0;padding:3px 8px;background:#2f3643;border:1px solid #444d5c;border-radius:4px;cursor:pointer}',
       '#' + PANEL_ID + ' .sb-btn.on{background:#2b5c3f;border-color:#3d7f57}',
       '#sim-battle-button{position:fixed;z-index:2147483000;right:12px;top:38%;padding:4px 8px;background:#1e2229;color:#e6e6e6;',
@@ -634,7 +681,9 @@
       el.style.left = (CONF.get('panelX', 80)) + 'px';
       el.style.top = (CONF.get('panelY', 120)) + 'px';
       el.innerHTML =
-        '<div class="sb-hd"><span>' + SCRIPT_NAME + '</span><span class="sb-close">×</span></div>' +
+        '<div class="sb-hd"><span class="sb-title">' + SCRIPT_NAME + '</span>' +
+        '<span class="sb-ops"><span class="sb-min" title="收起/展开">−</span>' +
+        '<span class="sb-close" title="关闭">×</span></span></div>' +
         '<div class="sb-bd"></div>';
       document.body.appendChild(el);
       var bd = el.querySelector('.sb-bd');
@@ -657,7 +706,13 @@
       out.style.cssText = 'margin-top:6px;line-height:1.8;white-space:pre-wrap';
       bd.appendChild(out);
 
+      // 面板内消息区: 把 log 的输出直接显示在面板上, 按钮点没反应时能立刻看到原因
+      var msg = document.createElement('div');
+      msg.className = 'sb-msg';
+      bd.appendChild(msg);
+
       PANEL.out = out;
+      PANEL.msgEl = msg;
       PANEL.lvEl = row1.querySelector('[data-lv]');
       PANEL.timesEl = row1.querySelector('[data-times]');
 
@@ -667,15 +722,48 @@
         ACT[act] && ACT[act]();
       });
       el.querySelector('.sb-close').addEventListener('click', function () { PANEL.close(); });
+      el.querySelector('.sb-min').addEventListener('click', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        PANEL.setMinimized(!el.classList.contains('sb-collapsed'));
+      });
+      // 收起后点标题也能展开(拖动判定在 bindDrag 里, 这里只在已收起时响应)
+      el.querySelector('.sb-title').addEventListener('click', function () {
+        if (el.classList.contains('sb-collapsed')) PANEL.setMinimized(false);
+      });
+      var ops = el.querySelector('.sb-ops');
+      if (ops) ops.addEventListener('mousedown', function (e) {
+        // 防止点「收起/关闭」时被标题栏拖拽逻辑吃掉(拖动会 preventDefault)
+        if (e && e.stopPropagation) e.stopPropagation();
+      });
       bindDrag(el, el.querySelector('.sb-hd'), 'panel');
 
       PANEL.el = el;
       // 原脚本: mainPanelHookInstalled 防重复挂载
       CONF.set('mainPanelHookInstalled', '1');
+      PANEL.setMinimized(CONF.get('panelMinimized', '0') === '1');
       return el;
     },
-    close: function () { if (PANEL.el) { PANEL.el.remove(); PANEL.el = null; } },
+    close: function () { if (PANEL.el) { PANEL.el.remove(); PANEL.el = null; PANEL.msgEl = null; PANEL.out = null; } },
     toggle: function () { PANEL.el ? PANEL.close() : PANEL.openPanel(); },
+    setMinimized: function (min) {
+      var el = PANEL.el;
+      if (!el) return;
+      if (min) el.classList.add('sb-collapsed');
+      else el.classList.remove('sb-collapsed');
+      var btn = el.querySelector('.sb-min');
+      if (btn) btn.textContent = min ? '+' : '−';
+      CONF.set('panelMinimized', min ? '1' : '0');
+    },
+    // 追加一行面板消息(最多保留 8 行, 避免无限增长)
+    msg: function (text) {
+      var box = PANEL.msgEl;
+      if (!box || text === undefined || text === null || text === '') return;
+      var d = document.createElement('div');
+      d.textContent = String(text);
+      box.appendChild(d);
+      while (box.childNodes.length > 8) box.removeChild(box.firstChild);
+      box.scrollTop = box.scrollHeight;
+    },
     setBusy: function (busy) {
       if (!PANEL.el) return;
       var btns = PANEL.el.querySelectorAll('.sb-btn[data-act]');
@@ -685,10 +773,12 @@
       }
     },
     refreshStats: function () {
-      if (!PANEL.out) return;
+      if (!PANEL.out || ENGINE.running) return;
       STATS.load();
       if (PANEL.lvEl) PANEL.lvEl.textContent = BATTLE.lastLevel || '--';
       var lines = [
+        '连接: ' + (BRIDGE.isReady() ? '已就绪' : '未就绪(等游戏进入战斗/大厅)'),
+        'battleData: ' + (BATTLE.lastInput ? '已获取' : '未获取(点「取战斗数据」)'),
         '引擎: ' + (ENGINE.factoryName || '未找到'),
         '实测(真实结算): ' + STATS.rateText(STATS.real[BATTLE.lastLevel]),
         '模拟(本地推演): ' + (STATS.sim[BATTLE.lastLevel] && STATS.sim[BATTLE.lastLevel].t
@@ -761,7 +851,23 @@
   }
 
   // ======================= 7) 启动 =======================
+  // token页「⚙脚本控制」全局开关(所有账号生效): sim_battle_enabled=0 时不启动,
+  // 连 __require 包装和 WS 挂钩都不做, 避免无谓开销。缺省=开启。
+  function readGlobalFlag(key) {
+    try {
+      var v = localStorage.getItem(key);
+      if (v === null && window.top !== window) {
+        try { v = window.top.localStorage.getItem(key); } catch (e) {}
+      }
+      return v;
+    } catch (e) { return null; }
+  }
+
   function boot() {
+    if (readGlobalFlag('sim_battle_enabled') === '0') {
+      log('已在脚本控制中关闭(sim_battle_enabled=0), 跳过启动');
+      return;
+    }
     BRIDGE.install();
     BRIDGE.startScan();
 
@@ -778,14 +884,48 @@
     PANEL.refreshStats();
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
+  // 面板打开时周期刷新状态行(连接/battleData 会随游戏进程变化, 否则一直显示初始值)
+  setInterval(function () {
+    try { if (PANEL.el) PANEL.refreshStats(); } catch (e) {}
+  }, 2000);
 
   // ======================= 8) 对外调试入口 =======================
+  // 注意: 必须早于 boot() 执行 —— boot 内部任何一步抛错都会让后面的赋值到不了,
+  // 现象就是面板已出现但 console 里 window.SimBattle 未定义。
   W.SimBattle = {
     panel: PANEL, conf: CONF, session: SESSION, ws: WS, act: ACT, adapter: ADAPTER, bridge: BRIDGE,
     req: REQ, engine: ENGINE, stats: STATS,
-    version: '0.3.0'
+    // 调试: lastRaw() 看最近一个战斗响应包的结构; describeRaw() 直接返回可读字符串
+    debug: {
+      brief: brief,
+      lastRaw: function () { return WS.lastRaw || null; },
+      lastSent: function () { return WS.lastSent || null; },
+      describeRaw: function () {
+        var m = WS.lastRaw;
+        if (!m) return '还没有捕获到战斗类响应';
+        return m.cmd + ' code=' + m.code + ' raw=' + (m.raw || '-') + ' data=' + brief(m.data, 2);
+      },
+      describeSent: function () {
+        var s = WS.lastSent;
+        return s ? s.cmd + ' params=' + s.params : '还没有捕获到游戏自己发出的战斗请求';
+      }
+    },
+    version: '0.3.2'
   };
+  // 游戏运行在助手页的 iframe 内, DevTools 默认在 top 上下文执行:
+  // 单人模式(同源、非批量)把调试入口同步一份到 top, 这样在 top console 也能直接 SimBattle.*;
+  // 批量模式不暴露, 避免多个 iframe 互相覆盖。
+  try {
+    if (window.top !== window && !window.__MULTI_GAME_BRIDGE_READY__ &&
+        window.top.location.origin === window.location.origin) {
+      window.top.SimBattle = W.SimBattle;
+    }
+  } catch (e) {}
   log('已加载(含胜率统计), 调试入口: window.SimBattle (engine/stats/req)');
+
+  function safeBoot() {
+    try { boot(); } catch (e) { log('启动异常: ' + ((e && (e.stack || e.message)) || e)); }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', safeBoot);
+  else safeBoot();
 })();

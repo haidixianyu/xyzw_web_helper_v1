@@ -30,4 +30,5 @@ export { createTasksShidian } from './tasksShidian.js';
 export { createTasksCampChallenge } from './tasksCampChallenge.js';
 export { createTasksXuanwuBlessing } from './tasksXuanwuBlessing.js';
 export { createTasksCelebrate } from './tasksCelebrate.js';
+export { createTasksFengyiJiangdong } from './tasksFengyiJiangdong.js';
 export { createTasksPkRoom } from './tasksPkRoom.js';

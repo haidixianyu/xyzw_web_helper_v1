@@ -197,22 +197,18 @@
               >
                 单个游戏
               </n-button>
-              <!-- 十殿跳过开关: 与十殿卡片共用同一 localStorage 键, 通过本系统打开游戏时生效 -->
+              <!-- 脚本控制: 全局开关(所有账号生效)，原「跳过十殿」与账号级图标开关统一收进齿轮弹窗 -->
               <span class="sub-divider"></span>
-              <span
-                class="skip-nightmare-toggle"
-                :class="{ active: nightmareSkipEnabled }"
-                @click="nightmareSkipEnabled = !nightmareSkipEnabled"
-              >
-                跳过十殿
-              </span>
               <n-tooltip trigger="hover">
                 <template #trigger>
-                  <n-icon size="16" color="#999" style="cursor: help">
-                    <InformationCircleOutline />
-                  </n-icon>
+                  <n-button size="small" quaternary @click="showScriptSettings = true">
+                    <template #icon>
+                      <n-icon><Settings /></n-icon>
+                    </template>
+                    脚本
+                  </n-button>
                 </template>
-                点击文字切换开启/关闭。开启后在游戏内十殿战斗面板显示「跳过」「倍速(1倍/99倍)」按钮，需通过本系统打开游戏才生效
+                脚本控制：雪花 / 放大镜 / 桃子 图标显隐、跳过十殿与模拟推关，设置对所有账号生效
               </n-tooltip>
             </div>
           </div>
@@ -804,6 +800,60 @@
         </div>
       </template>
     </n-modal>
+
+    <!-- 脚本控制: 全局开关，对所有账号生效 -->
+    <n-modal
+      v-model:show="showScriptSettings"
+      preset="card"
+      title="脚本控制"
+      style="width: 400px"
+    >
+      <div class="script-settings">
+        <div class="script-setting-row">
+          <div class="script-setting-info">
+            <span class="script-setting-name">❄️ 雪花脚本面板</span>
+            <span class="script-setting-desc">游戏内 ❄️ 入口（脚本管理器）</span>
+          </div>
+          <n-switch v-model:value="snowIconEnabled" />
+        </div>
+        <div class="script-setting-row">
+          <div class="script-setting-info">
+            <span class="script-setting-name">🔍 放大镜（地图缩放）</span>
+            <span class="script-setting-desc">游戏内 🔍 缩放面板入口</span>
+          </div>
+          <n-switch v-model:value="zoomIconEnabled" />
+        </div>
+        <div class="script-setting-row">
+          <div class="script-setting-info">
+            <span class="script-setting-name">🍑 桃子（自动蟠桃）</span>
+            <span class="script-setting-desc">游戏内 🍑 自动蟠桃入口</span>
+          </div>
+          <n-switch v-model:value="peachIconEnabled" />
+        </div>
+        <div class="script-setting-row">
+          <div class="script-setting-info">
+            <span class="script-setting-name">⏭ 跳过十殿（含倍速）</span>
+            <span class="script-setting-desc">十殿战斗面板显示「跳过」「倍速」按钮</span>
+          </div>
+          <n-switch v-model:value="nightmareSkipEnabled" />
+        </div>
+        <div class="script-setting-row">
+          <div class="script-setting-info">
+            <span class="script-setting-name">⚔ 模拟推关</span>
+            <span class="script-setting-desc">模拟对战面板（胜率统计）；关闭后不加载、不挂钩网络</span>
+          </div>
+          <n-switch v-model:value="simBattleEnabled" />
+        </div>
+      </div>
+      <p class="script-settings-tip">
+        以上设置对所有账号生效；请用本系统打开游戏（V1/V2 均可），改动下次进入游戏时应用。
+      </p>
+      <template #footer>
+        <div class="modal-actions">
+          <n-button type="primary" @click="showScriptSettings = false">关闭</n-button>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -828,16 +878,13 @@ import {
   GameController,
   Grid,
   Home,
-  InformationCircleOutline,
   Key,
   Layers,
   LockOpen,
   PersonCircle,
   RadioOutline,
   Refresh,
-  SearchOutline,
   Settings,
-  SnowOutline,
   Star,
   SyncCircle,
   TrashBin,
@@ -893,7 +940,7 @@ const dragIndex = ref(null);
 const multiGameSelectedTokenIds = ref(new Set());
 const isOpeningMultiGame = ref(false);
 
-// 十殿跳过开关（与十殿卡片共用同一 localStorage 键，由 public/game/nightmare-skip.js 在游戏内读取）
+// 十殿跳过开关（脚本控制弹窗内，由 public/game/nightmare-skip.js 在游戏内读取）
 const NIGHTMARE_SKIP_KEY = "nightmare_skip_enabled_v1";
 const nightmareSkipEnabled = ref(localStorage.getItem(NIGHTMARE_SKIP_KEY) === "1");
 watch(nightmareSkipEnabled, (v) => {
@@ -920,42 +967,22 @@ const toggleWsLog = (token) => {
   message.success(next ? `已开启「${token.name || token.id}」的WS日志（下次打开游戏生效）` : `已关闭「${token.name || token.id}」的WS日志`);
 };
 
-// 游戏内悬浮图标按账号显隐开关：键 snow_icon_enabled:{tokenId} / zoom_icon_enabled:{tokenId}
-// 缺省(无键或"1")=显示；游戏内 xh.js / map-zoom.js 读到 "0" 时隐藏对应图标。
-// 用响应式 Set 记录"已关闭"的账号, 保证菜单文字点击后立即变更。
-const makeIconToggle = (keyPrefix, label) => {
-  const disabledIds = ref(
-    new Set(
-      (tokenStore.gameTokens || [])
-        .filter((t) => localStorage.getItem(`${keyPrefix}:${t.id}`) === "0")
-        .map((t) => t.id)
-    )
-  );
-  const enabled = (tokenId) => !disabledIds.value.has(tokenId);
-  const toggle = (token) => {
-    const next = enabled(token.id);
-    localStorage.setItem(`${keyPrefix}:${token.id}`, next ? "0" : "1");
-    const s = new Set(disabledIds.value);
-    if (next) s.add(token.id);
-    else s.delete(token.id);
-    disabledIds.value = s;
-    message.success(`已${next ? "关闭" : "开启"}「${token.name || token.id}」的${label}（下次打开游戏生效）`);
-  };
-  // 批量设置：同时写 localStorage 与内存状态
-  const setMany = (tokenIds, nextEnabled) => {
-    const s = new Set(disabledIds.value);
-    tokenIds.forEach((id) => {
-      localStorage.setItem(`${keyPrefix}:${id}`, nextEnabled ? "1" : "0");
-      if (nextEnabled) s.delete(id);
-      else s.add(id);
-    });
-    disabledIds.value = s;
-  };
-  return { enabled, toggle, setMany, label };
+// 脚本控制(全局)：雪花 / 放大镜 / 桃子 图标显隐 + 跳过十殿，设置对所有账号生效。
+// 键不带账号后缀；游戏内 xh.js / map-zoom.js / peach-auto.js 优先读全局键，
+// 只有全局键缺省时才回退旧版账号级键 snow/zoom/peach_icon_enabled:{tokenId}。
+const showScriptSettings = ref(false);
+const makeGlobalIconSwitch = (key) => {
+  const state = ref(localStorage.getItem(key) !== "0");
+  // 刻意不加 immediate：未操作过时不写键，让游戏侧继续回退旧账号级开关；
+  // 一旦用户在这里切换过，全局键即对所有账号生效。
+  watch(state, (v) => localStorage.setItem(key, v ? "1" : "0"));
+  return state;
 };
-const snowIcon = makeIconToggle("snow_icon_enabled", "❄️雪花图标");
-const zoomIcon = makeIconToggle("zoom_icon_enabled", "🔍缩放图标");
-const peachIcon = makeIconToggle("peach_icon_enabled", "🍑蟠桃图标");
+const snowIconEnabled = makeGlobalIconSwitch("snow_icon_enabled");
+const zoomIconEnabled = makeGlobalIconSwitch("zoom_icon_enabled");
+const peachIconEnabled = makeGlobalIconSwitch("peach_icon_enabled");
+// 模拟推关(public/game/sim-battle-optimized.js)：关闭时脚本 boot 直接返回，不包装 __require / 不挂钩网络
+const simBattleEnabled = makeGlobalIconSwitch("sim_battle_enabled");
 
 // 分组选择：选中的分组ID列表，用于按分组批量操作
 const selectedGroupIds = ref([]);
@@ -1188,21 +1215,9 @@ const editRules = {
   token: [{ required: true, message: "请输入Token字符串", trigger: "blur" }],
 };
 
-// 雪花/放大镜批量项文字：目标账号全部已开启时显示"关闭X"，否则显示"开启X"
-const iconToggleLabel = (icon, emoji) => {
-  const targets = getExportTargetTokens();
-  const allEnabled =
-    targets.length > 0 && targets.every((t) => icon.enabled(t.id));
-  return `${allEnabled ? "关闭" : "开启"}${emoji}`;
-};
-
 const bulkOptions = computed(() => [
   { label: "刷新所有Token", key: "refreshAll" },
   { label: "更新token信息", key: "updateInfo" },
-  { type: "divider" },
-  { label: iconToggleLabel(snowIcon, "❄️图标"), key: "toggleSnowIcon" },
-  { label: iconToggleLabel(zoomIcon, "🔍图标"), key: "toggleZoomIcon" },
-  { label: iconToggleLabel(peachIcon, "🍑图标"), key: "togglePeachIcon" },
   { type: "divider" },
   { label: "导出Token和BIN", key: "exportWithBin" },
   { label: "导入Token和BIN", key: "importWithBin" },
@@ -1533,21 +1548,6 @@ const getTokenActions = (token) => {
       key: "toggle-ws-log",
       icon: () => h(NIcon, null, { default: () => h(RadioOutline) }),
     },
-    {
-      label: snowIcon.enabled(token.id) ? "关闭❄️图标" : "开启❄️图标",
-      key: "toggle-snow-icon",
-      icon: () => h(NIcon, null, { default: () => h(SnowOutline) }),
-    },
-    {
-      label: zoomIcon.enabled(token.id) ? "关闭🔍图标" : "开启🔍图标",
-      key: "toggle-zoom-icon",
-      icon: () => h(NIcon, null, { default: () => h(SearchOutline) }),
-    },
-    {
-      label: peachIcon.enabled(token.id) ? "关闭🍑图标" : "开启🍑图标",
-      key: "toggle-peach-icon",
-      icon: () => h(NIcon, null, { default: () => h(Cube) }),
-    },
     { type: "divider" },
     {
       label: "删除",
@@ -1587,15 +1587,6 @@ const handleTokenAction = async (key, token) => {
       break;
     case "toggle-ws-log":
       toggleWsLog(token);
-      break;
-    case "toggle-snow-icon":
-      snowIcon.toggle(token);
-      break;
-    case "toggle-zoom-icon":
-      zoomIcon.toggle(token);
-      break;
-    case "toggle-peach-icon":
-      peachIcon.toggle(token);
       break;
   }
 };
@@ -1795,15 +1786,6 @@ const handleBulkAction = (key) => {
     case "importWithBin":
       importTokenFile();
       break;
-    case "toggleSnowIcon":
-      toggleIconEnabledBulk(snowIcon);
-      break;
-    case "toggleZoomIcon":
-      toggleIconEnabledBulk(zoomIcon);
-      break;
-    case "togglePeachIcon":
-      toggleIconEnabledBulk(peachIcon);
-      break;
     case "clean":
       cleanExpiredTokens();
       break;
@@ -1814,24 +1796,6 @@ const handleBulkAction = (key) => {
       clearAllTokens();
       break;
   }
-};
-
-// 批量切换游戏内悬浮图标(雪花/放大镜)显隐：已勾选账号时仅作用于勾选账号，未勾选时作用于全部账号
-// 目标账号全部已开启 -> 关闭全部；否则 -> 开启全部
-const toggleIconEnabledBulk = (icon) => {
-  const targets = getExportTargetTokens();
-  if (targets.length === 0) {
-    message.warning("没有可设置的Token");
-    return;
-  }
-  const nextEnabled = !targets.every((t) => icon.enabled(t.id));
-  icon.setMany(
-    targets.map((t) => t.id),
-    nextEnabled,
-  );
-  message.success(
-    `已${nextEnabled ? "开启" : "关闭"} ${targets.length} 个账号的${icon.label}（下次打开游戏生效）`,
-  );
 };
 
 const exportTokens = async () => {
@@ -2800,19 +2764,49 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-/* 跳过十殿: 可点击文字开关 (绿=启用, 灰=停用) */
-.skip-nightmare-toggle {
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  color: #9aa0a6;
-  transition: color 0.2s;
+/* 脚本控制弹窗: 每行 = 名称+说明 | 开关 */
+.script-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.skip-nightmare-toggle.active {
-  color: #18a058;
+.script-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md, 12px);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-light, #e4e7ec);
+}
+
+.script-setting-row:last-child {
+  border-bottom: none;
+}
+
+.script-setting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.script-setting-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary, #1d2939);
+}
+
+.script-setting-desc {
+  font-size: 12px;
+  color: var(--text-secondary, #667085);
+}
+
+.script-settings-tip {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #667085);
 }
 
 .header-actions {

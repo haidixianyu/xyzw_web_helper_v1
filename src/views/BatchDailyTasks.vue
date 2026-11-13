@@ -708,22 +708,65 @@
                   </n-button>
                 </n-space>
 
-                <!-- 周年 -->
+                <!-- 凤仪江东 -->
                 <n-space size="small" align="center" wrap>
-                  <span class="batch-group-label">周年</span>
+                  <span class="batch-group-label">凤仪江东</span>
+                  <n-tooltip placement="top" style="max-width: 340px;">
+                    <template #trigger>
+                      <n-button
+                        size="small"
+                        type="primary"
+                        :disabled="isRunning || selectedTokens.length === 0"
+                        @click="batchFengyiAll"
+                      >
+                        一键完成
+                      </n-button>
+                    </template>
+                    依次执行：① 签到 ② 10连抽 ③ 每日任务 ④ 本期任务 ⑤ 战令通行证 ⑥ 抽奖达标
+                    ⑦ 再次 10连抽 ⑧ 再次 每日任务 ⑨ 再次 本期任务 ⑩ 再次 战令通行证 ⑪ 再次 抽奖达标。
+                    第二轮会重新读取活动状态（第一轮抽奖会改变抽奖次数任务与累计档位）。
+                  </n-tooltip>
                   <n-button
                     size="small"
                     :disabled="isRunning || selectedTokens.length === 0"
-                    @click="batchCelebrateWarOrderClaim"
+                    @click="batchFengyiSign"
                   >
-                    入镜任务
+                    签到
                   </n-button>
                   <n-button
                     size="small"
                     :disabled="isRunning || selectedTokens.length === 0"
-                    @click="batchCelebratePhoto"
+                    @click="openFengyiLotteryModal"
                   >
-                    放入胶卷
+                    抽奖
+                  </n-button>
+                  <n-button
+                    size="small"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchFengyiLotteryCumulative"
+                  >
+                    抽奖达标
+                  </n-button>
+                  <n-button
+                    size="small"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchFengyiDailyTasks"
+                  >
+                    每日任务
+                  </n-button>
+                  <n-button
+                    size="small"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchFengyiPeriodTasks"
+                  >
+                    本期任务
+                  </n-button>
+                  <n-button
+                    size="small"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchFengyiPassRewards"
+                  >
+                    通行证奖励
                   </n-button>
                 </n-space>
               </n-space>
@@ -1360,6 +1403,20 @@
                   >
                     十连抽
                   </n-button>
+                  <n-button
+                    size="small"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchCelebrateWarOrderClaim"
+                  >
+                    入镜任务
+                  </n-button>
+                  <n-button
+                    size="small"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchCelebratePhoto"
+                  >
+                    放入胶卷
+                  </n-button>
                 </n-space>
               </n-space>
             </n-tab-pane>
@@ -1834,6 +1891,35 @@
           >
             开始购买({{ charmBuySelection.length }}种×{{ charmBuyNum }}张)
           </n-button>
+        </div>
+      </div>
+    </n-modal>
+
+    <!-- 凤仪江东抽奖：选择单抽/十连（默认十连）；十连券不足时在任务内降级为单抽 -->
+    <n-modal
+      v-model:show="showFengyiLotteryModal"
+      preset="card"
+      title="凤仪江东 - 抽奖"
+      style="width: 90%; max-width: 400px"
+      :auto-focus="false"
+    >
+      <div style="display: flex; flex-direction: column; gap: 14px">
+        <n-radio-group v-model:value="fengyiLotteryTimes">
+          <n-space size="large">
+            <n-radio :value="1">1 抽</n-radio>
+            <n-radio :value="10">10 抽（默认）</n-radio>
+          </n-space>
+        </n-radio-group>
+        <div style="font-size: 12px; color: #6c757d">
+          选择 10 抽时若抽奖券不足 10 张，会按剩余张数改为单抽逐个执行。
+        </div>
+        <div style="text-align: right">
+          <n-space justify="end">
+            <n-button @click="showFengyiLotteryModal = false">取消</n-button>
+            <n-button type="primary" @click="startFengyiLottery">
+              开始抽奖({{ fengyiLotteryTimes }} 抽)
+            </n-button>
+          </n-space>
         </div>
       </div>
     </n-modal>
@@ -4224,6 +4310,7 @@ import {
   createTasksCampChallenge,
   createTasksXuanwuBlessing,
   createTasksCelebrate,
+  createTasksFengyiJiangdong,
   createTasksPkRoom,
 } from "@/utils/batch";
 import {
@@ -6295,6 +6382,13 @@ const taskGroupDefinitions = [
       "batchCelebrateTenLottery",
       "batchCelebrateWarOrderClaim",
       "batchCelebratePhoto",
+      "batchFengyiSign",
+      "batchFengyiLottery",
+      "batchFengyiLotteryCumulative",
+      "batchFengyiDailyTasks",
+      "batchFengyiPeriodTasks",
+      "batchFengyiPassRewards",
+      "batchFengyiAll",
     ],
   },
   {
@@ -9297,18 +9391,21 @@ const fetchArenaInfo = async () => {
       const myRank = rankRes?.myRank || {};
       const rank = Number(myRank.rank) || 0;
       const total = rankRes?.total ?? "-";
+      // 接口未返回榜单数据（如账号尚未参与竞技场）时，视为无竞技场信息
+      const noArenaData = !rankRes?.myRank || Object.keys(myRank).length === 0;
 
-      if (!rank) {
-        // 本周还未战斗（-/-）：跳过后续竞技场查询，避免 startarea/battlerecord
+      if (noArenaData || !rank) {
+        // 本周还未战斗或未参与竞技场（-/-）：跳过后续竞技场查询，避免 startarea/battlerecord
         // 的报名副作用把账号塞进竞技场队伍
+        // 注意必须用 continue 而不是 return，否则单个账号会中断整批查询
         rows.push({
           name,
           score: "-",
           rankCell: {
-            text: "-/-",
+            text: noArenaData ? "未参与" : "-/-",
             color: "#f0a020",
             bold: true,
-            title: "本周还未战斗",
+            title: noArenaData ? "未参与竞技场/无竞技场数据" : "本周还未战斗",
           },
           attackCnt: 0,
           defendCnt: 0,
@@ -9317,10 +9414,12 @@ const fetchArenaInfo = async () => {
         });
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${name} 竞技场: 本周还未战斗（-/-），跳过后续查询以免误报名`,
-          type: "info",
+          message: noArenaData
+            ? `${name} 竞技场: 未参与竞技场（接口无数据），已跳过`
+            : `${name} 竞技场: 本周还未战斗（-/-），跳过后续查询以免误报名`,
+          type: noArenaData ? "warning" : "info",
         });
-        return;
+        continue;
       }
 
       // 2. 当日结算点（已参战账号查询安全）：服务端时间戳可能滞后一天，
@@ -9411,6 +9510,76 @@ const buildStarTeamTable = (team, selectedNamesStr) => {
   };
 };
 
+// 响应体可能是对象，也可能被包成 JSON 字符串；统一尝试解析
+const safeJsonParse = (v) => {
+  if (typeof v !== "string") return v;
+  const s = v.trim();
+  if (!s.startsWith("{") && !s.startsWith("[")) return v;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return v;
+  }
+};
+
+// 在常见层级里递归查找 roleNMExt（兼容 {roleNMExt} / {body:{...}} / {data:{...}} / {nmext_getinforesp:{...}}）
+const findRoleNMExt = (node, depth = 0) => {
+  const v = safeJsonParse(node);
+  if (!v || typeof v !== "object" || depth > 3) return null;
+  if (v.roleNMExt && typeof v.roleNMExt === "object") return v.roleNMExt;
+  for (const key of ["body", "data", "nmext_getinforesp", "_raw"]) {
+    const found = findRoleNMExt(v[key], depth + 1);
+    if (found) return found;
+  }
+  return null;
+};
+
+// 诊断用：只输出顶层键，避免整段报文刷屏
+const describeShape = (v) => {
+  const parsed = safeJsonParse(v);
+  if (parsed === null || parsed === undefined) return String(parsed);
+  if (typeof parsed !== "object") return typeof parsed;
+  return `[${Object.keys(parsed).slice(0, 8).join(",")}]`;
+};
+
+// 已完成条目判定：兼容 true/1/"1"/"true"（数字与字符串都按 1 星/条计）
+const isStarDone = (v) => {
+  if (v === true || v === 1) return true;
+  if (typeof v === "string") {
+    const s = v.toLowerCase();
+    return s === "1" || s === "true";
+  }
+  return false;
+};
+
+// 个人功德星数：统计 starBossCompleteMap 中已完成条目数；无该字段时返回 null 表示无数据
+const countPersonalStar = (starBossCompleteMap) => {
+  if (!starBossCompleteMap || typeof starBossCompleteMap !== "object") {
+    return null;
+  }
+  let count = 0;
+  for (const sub of Object.values(starBossCompleteMap)) {
+    if (sub && typeof sub === "object") {
+      for (const done of Object.values(sub)) {
+        if (isStarDone(done)) count++;
+      }
+    } else if (isStarDone(sub)) {
+      count++;
+    }
+  }
+  return count;
+};
+
+// 无队伍账号单独成表：沿用星级表格的列结构，星数列给出明确占位，避免出现空白行
+const buildStarNoTeamTable = (noTeam) => ({
+  header: `未加入队伍　|　账号 ${noTeam.length} 个`,
+  columns: ["成员", "星数"],
+  rows: noTeam.map((n) => [
+    `${n.tokenName}（角色ID：${n.roleId}）`,
+    n.starText,
+  ]),
+});
+
 // 查询选中账号的星级信息：同一连接内取队伍号并拉取成员详情，按队伍号去重成表，结果以表格写入日志
 const fetchStarInfo = async () => {
   if (selectedTokens.value.length === 0) {
@@ -9443,23 +9612,91 @@ const fetchStarInfo = async () => {
       try {
         await ensureConnection(tokenId);
         const roleInfo = await tokenStore.sendGetRoleInfo(tokenId);
-        const roleId = roleInfo?.role?.roleId
-          ? String(roleInfo.role.roleId)
-          : tokenId;
+        const roleIdNum = Number(roleInfo?.role?.roleId);
+        if (!Number.isInteger(roleIdNum) || roleIdNum <= 0) {
+          // 不能用 tokenId 兜底：tokenId 是 MD5，不是角色ID，查错角色会被误判为无队伍
+          failCount++;
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${name} 未获取到有效角色ID，已跳过（roleInfo=${JSON.stringify(roleInfo ?? {}).slice(0, 200)}）`,
+            type: "warning",
+          });
+          continue;
+        }
+        const roleId = String(roleIdNum);
         const res = await tokenStore.sendMessageWithPromise(
           tokenId,
           "matchteam_getroleteaminfo",
-          { roleID: parseInt(roleId) },
+          { roleID: roleIdNum },
           8000,
         );
         const gDMTData = res?.roleMTData?.gDMTData || res?.gDMTData || {};
-        const teamIds = Object.keys(gDMTData).filter((id) => id);
+        // 兼容两种结构：键为队伍ID（当前接口），或值为 { teamId } 的映射
+        const teamIdOf = (v) =>
+          v && typeof v === "object"
+            ? v.teamId ?? v.id
+            : typeof v === "string" || typeof v === "number"
+              ? v
+              : undefined;
+        const teamIdList = Array.isArray(gDMTData)
+          ? gDMTData.map(teamIdOf)
+          : Object.entries(gDMTData || {}).map(([id, v]) => teamIdOf(v) || id);
+        const teamIds = [
+          ...new Set(
+            teamIdList.filter(
+              (id) => id !== undefined && id !== null && String(id) !== "",
+            ),
+          ),
+        ].map(String);
         if (teamIds.length === 0) {
-          noTeam.push({ tokenName: name, roleId });
+          // 无队伍账号：补查个人功德星数（nmext_getinfo.starBossCompleteMap），失败不影响整批
+          let personalStar = null;
+          let personalStarError = "";
+          let starResetTime = 0;
+          let nmextDiag = "";
+          try {
+            const nmRes = await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "nmext_getinfo",
+              {},
+              8000,
+            );
+            const roleNMExt = findRoleNMExt(nmRes);
+            if (!roleNMExt) {
+              nmextDiag = `roleNMExt未取到，返回结构: ${describeShape(nmRes)}`;
+            } else if (!roleNMExt.starBossCompleteMap) {
+              nmextDiag = `roleNMExt无starBossCompleteMap，键: ${Object.keys(roleNMExt).slice(0, 8).join(",")}`;
+            } else {
+              starResetTime = Number(roleNMExt.starResetTime) || 0;
+              personalStar = countPersonalStar(roleNMExt.starBossCompleteMap);
+              nmextDiag = `starResetTime=${starResetTime}，nmext键=roleNMExt`;
+            }
+          } catch (e) {
+            // 接口异常：计入失败数，但该账号仍以 0（无队伍）出表，不中断整批
+            personalStarError = e?.message || String(e);
+            failCount++;
+          }
+          const weekStart = starWeekInfo().startSec;
+          const isPrevWeek = starResetTime > 0 && starResetTime < weekStart;
+          const starText =
+            personalStar === null
+              ? "0（无队伍）"
+              : `${personalStar}（无队伍，个人功德星）`;
+          noTeam.push({ tokenName: name, roleId, starText });
+          const noTeamMsg = personalStarError
+            ? `${name} 未加入任何队伍；个人星数读取失败，按 0（无队伍）展示: ${personalStarError}`
+            : personalStar === null
+              ? `${name} 未加入任何队伍；未获取到个人功德星数数据，按 0（无队伍）展示（${nmextDiag}）`
+              : `${name} 未加入任何队伍；个人功德星数：${personalStar}${personalStar === 0 ? "（确实为 0）" : ""}（口径为个人功德星，非队伍成员 nmExtStarCnt_*；${nmextDiag}）`;
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${name} 未加入任何队伍`,
-            type: "warning",
+            message:
+              noTeamMsg +
+              (isPrevWeek
+                ? `；注意 starResetTime=${starResetTime} 早于本周起点 ${weekStart}，为上一期数据，未清零`
+                : "") +
+              "（roleMTData.gDMTData 为空）",
+            type: personalStarError || personalStar === null ? "warning" : "info",
           });
           continue;
         }
@@ -9484,12 +9721,26 @@ const fetchStarInfo = async () => {
             8000,
           );
           const info = teamRes?.teamInfo || teamRes || {};
-          const rawMembers = info.fightRoleBase || [];
+          const roleBase = info.fightRoleBase;
+          const rawMembers = Array.isArray(roleBase)
+            ? roleBase
+            : roleBase && typeof roleBase === "object"
+              ? Object.values(roleBase)
+              : [];
+          if (rawMembers.length === 0) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${name} 队伍 ${info.teamId || teamId} 未返回成员数据（teamRes=${JSON.stringify(teamRes ?? {}).slice(0, 300)}）`,
+              type: "warning",
+            });
+          }
           // 本周起点（北京时间周一零点）：lockedTime 是最近一次录入时刻，早于本周起点 = 本周未录入
           const weekStart = starWeekInfo().startSec;
+          const starKeyName = `nmExtStarCnt_${starWeekInfo().key}`;
           const members = rawMembers.map((m) => ({
             name: m.name || String(m.roleId),
             star: pickStarCount(m.extParam),
+            starKeyHit: Number.isFinite(Number(m.extParam?.[starKeyName])),
             isLeader: String(m.roleId) === String(info.leaderId),
             recorded: Number(m.lockedTime) >= weekStart,
           }));
@@ -9507,9 +9758,28 @@ const fetchStarInfo = async () => {
           };
           teamIndex.set(teamId, teams.length);
           teams.push(team);
+          // 诊断信息：本周星数键命中情况；全未命中时列出成员现有的周键，便于区分“本周无记录”和“周键不符”
+          const starKeyHitCount = members.filter((m) => m.starKeyHit).length;
+          const otherStarKeys =
+            starKeyHitCount === 0
+              ? [
+                  ...new Set(
+                    rawMembers.flatMap((m) =>
+                      Object.keys(m.extParam || {}).filter((k) =>
+                        k.startsWith("nmExtStarCnt_"),
+                      ),
+                    ),
+                  ),
+                ]
+              : [];
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `已获取队伍 ${team.teamId}（${members.length} 名成员，${team.totalStar} 星）`,
+            message:
+              `已获取队伍 ${team.teamId}（${members.length} 名成员，${team.totalStar} 星；本周键 ${starKeyName} 命中 ${starKeyHitCount}/${members.length}` +
+              (starKeyHitCount === 0 && otherStarKeys.length > 0
+                ? `，现有键: ${otherStarKeys.join("、")}`
+                : "") +
+              "）",
             type: "info",
           });
         }
@@ -9539,17 +9809,18 @@ const fetchStarInfo = async () => {
     if (noTeam.length > 0) {
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: `未加入任何队伍(${noTeam.length}): ${noTeam.map((n) => `${n.tokenName}(${n.roleId})`).join("、")}`,
+        message: `未加入任何队伍(${noTeam.length}): ${noTeam.map((n) => `${n.tokenName}（角色ID：${n.roleId}）`).join("、")}`,
         type: "warning",
+        table: buildStarNoTeamTable(noTeam),
       });
     }
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `=== 星级信息查询完成: ${teams.length} 个队伍，${noTeam.length} 个账号未入队，失败 ${failCount} ===`,
+      message: `=== 星级信息查询完成: ${teams.length} 个队伍，${noTeam.length} 个账号未入队（无队伍星数为个人功德星口径），失败 ${failCount} ===`,
       type: "info",
     });
     message.success(
-      `星级信息查询完成: ${teams.length} 个队伍，失败 ${failCount}（详见日志）`,
+      `星级信息查询完成: ${teams.length} 个队伍，${noTeam.length} 个账号未入队（按个人功德星计），失败 ${failCount}（详见日志）`,
     );
   } finally {
     starInfoLoading.value = false;
@@ -10044,6 +10315,33 @@ const {
   batchCelebrateWarOrderClaim,
   batchCelebratePhoto,
 } = tasksCelebrate;
+
+const tasksFengyiJiangdong = createTasksFengyiJiangdong(createTaskDeps());
+const {
+  batchFengyiSign,
+  batchFengyiLottery,
+  batchFengyiLotteryCumulative,
+  batchFengyiDailyTasks,
+  batchFengyiPeriodTasks,
+  batchFengyiPassRewards,
+  batchFengyiAll,
+} = tasksFengyiJiangdong;
+
+// 凤仪江东抽奖：弹窗选择 1 抽 / 10 抽，默认 10 抽
+const showFengyiLotteryModal = ref(false);
+const fengyiLotteryTimes = ref(10);
+const openFengyiLotteryModal = () => {
+  fengyiLotteryTimes.value = 10;
+  showFengyiLotteryModal.value = true;
+};
+const startFengyiLottery = () => {
+  showFengyiLotteryModal.value = false;
+  if (selectedTokens.value.length === 0) {
+    message.warning("请先选择账号");
+    return;
+  }
+  batchFengyiLottery(fengyiLotteryTimes.value);
+};
 
 // 营地挑战模式选择
 const campChallengeMode = ref("pet");

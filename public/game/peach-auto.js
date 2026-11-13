@@ -1,6 +1,6 @@
 // 自动蟠桃（从「天天开心 3.8.2」独立提取，游戏页内置版）
-// 账号级显隐开关: token页「⋯→开启/关闭🍑图标」写 peach_icon_enabled:{bin_id}=0 时隐藏悬浮入口
-// (与 map-zoom.js / xh.js 的 zoom_icon_enabled / snow_icon_enabled 同一套机制)
+// 显隐开关: token页「⚙脚本控制」写全局 peach_icon_enabled=0 时对所有账号隐藏悬浮入口
+// (同一弹窗还控制 snow_icon_enabled / zoom_icon_enabled; 缺省时回退旧账号级键 :{bin_id})
 // 拖拽对齐雪花 xh.js DragManager 标准: 1:1 跟随 / moveDistance<5 判点击 / touch 16ms 节流 / rAF 保活
 (function () {
   'use strict';
@@ -35,6 +35,10 @@
   }
   function iconHiddenByAccount(key) {
     try {
+      // 全局开关优先(token页「⚙脚本控制」, 对所有账号生效); 兼容旧账号级键
+      var globalValue = readRaw(key);
+      if (globalValue === '0') return true;
+      if (globalValue === '1') return false;
       var binId = localStorage.getItem('current_bin_id') || '';
       if (!binId) return false;
       return readRaw(key + ':' + binId) === '0';
