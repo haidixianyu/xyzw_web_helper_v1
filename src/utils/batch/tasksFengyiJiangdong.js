@@ -4,8 +4,10 @@
  *  - 签到：activity_claimsignreward { activityId: <日期前缀>5, patchDay: 0 }（patchDay 固定 0；天数只用于判断今日是否已签）
  *  - 抽奖：activity_lottery { times: 1 | 10 }（单抽 times:1、十连 times:10，同一命令，仅 times 不同）
  *    抽奖券道具ID=5295（单抽响应 role.items["5295"].quantity 由 9 变 8，1 抽消耗 1 张）
+ *    「一键完成」单账号每日抽奖上限 10 抽（localStorage 按 tokenId + 北京时间日期累计，仅统计一键完成发出的抽数；
+ *    单独点「抽奖」不受此上限影响，也不消耗该额度）
  *  - 抽奖次数达标：activity_claimlotterycumulative { id }（接口无档位列表；getlotteryinfo 的 cumulativeClaimedMap 可能不全，
- *    且档位ID不连续（实领 72 可领而 70/71 不可领），按“已领最大值+1”作为起点向上探测，成功即停）
+ *    档位ID不连续（实领 73 可领而 70/71 不可领），按“已领最大值+1”为起点逐档向上领取，成功继续、遇拒/无奖励停止）
  *  - 每日任务：activity_warordertaskclaim { actId, missionId }（missionId 出现在 taskClaimed 中，如 261113101~105）
  *  - 本期任务：activity_warordertaskclaim { actId, missionId }（complete 中不属于 taskClaimed 的条目，如 261113141~159）
  *  - 玄鱼通行证达标奖励：activity_warorderrewardclaim { actId }（一次返回 1281/1282/1283 三档）
@@ -24,12 +26,16 @@ const SIGN_MAX_DAY = 7;
 // 通行证达标奖励最大领取轮数（抓包一次领取 3 档）
 const PASS_REWARD_MAX_ROUNDS = 3;
 
-// 抽奖达标档位起始ID（无任何已领记录时从这里起探测）
+// 抽奖达标档位起始ID（无任何已领记录时从这里起领取）
 const CUMULATIVE_START_ID = 68;
 
-// 档位ID并非连续（实测已领 68/69 时 70/71 不可领、72 可领），
-// 因此从推导起点向上探测，最多探测档数
-const CUMULATIVE_PROBE_LIMIT = 5;
+// 单次点击领取抽奖达标时最多尝试的档数（防止异常情况下无限请求）
+const CUMULATIVE_CLAIM_LIMIT = 10;
+
+// 「一键完成」单账号每日抽奖上限（按北京时间日期统计，只统计一键完成发出的抽数）
+const LOTTERY_DAILY_LIMIT = 10;
+// 每日抽数记录键前缀（localStorage，键为 前缀:tokenId，值为 {date, count}）
+const LOTTERY_DAILY_KEY_PREFIX = "xyzw_fengyi_lottery_daily_v1";
 
 // 抽奖券道具ID（2026-11-13 抓包：单抽后 role.items["5295"].quantity 由 9 → 8，1 抽消耗 1 张）
 const LOTTERY_TICKET_ITEM_ID = 5295;
@@ -367,6 +373,44 @@ export function createTasksFengyiJiangdong(deps) {
     }
   };
 
+  /** 北京时间日期键 YYYY-MM-DD（每日抽数按此日期归零） */
+  const beijingDateKey = () =>
+    new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+
+  /**
+   * 读取该账号当日「一键完成」已抽次数。
+   * 记录写在 localStorage（键含 tokenId 与日期），同一天多次点击一键完成、
+   * 甚至刷新页面后仍然累计；日期变化自动归零。单独点「抽奖」不读也不写这份记录。
+   */
+  const readDailyDraw = (tokenId) => {
+    try {
+      const raw = localStorage.getItem(
+        `${LOTTERY_DAILY_KEY_PREFIX}:${tokenId}`,
+      );
+      const rec = raw ? JSON.parse(raw) : null;
+      if (rec?.date === beijingDateKey() && Number.isFinite(Number(rec.count))) {
+        return Math.max(0, Number(rec.count));
+      }
+    } catch {
+      /* 记录损坏按 0 处理 */
+    }
+    return 0;
+  };
+
+  /** 累加该账号当日已抽次数并落盘，返回累计值 */
+  const addDailyDraw = (tokenId, count) => {
+    const total = readDailyDraw(tokenId) + count;
+    try {
+      localStorage.setItem(
+        `${LOTTERY_DAILY_KEY_PREFIX}:${tokenId}`,
+        JSON.stringify({ date: beijingDateKey(), count: total }),
+      );
+    } catch {
+      /* 写入失败不影响抽奖 */
+    }
+    return total;
+  };
+
   // 本次批量流程内已领取的抽奖达标档位：tokenId -> Set<number>
   // 注意：领取响应里的 cumulativeClaimedMap 只包含当次领取的那一个 id，必须自行合并
   const claimedCumulativeCache = new Map();
@@ -436,62 +480,78 @@ export function createTasksFengyiJiangdong(deps) {
       source = "getlotteryinfo + 本次流程合并";
     }
     log(
-      `${tokenName} 档位推导: 起点 ${startId}（来源 ${source}，已领 ${ids.join(",") || "无"}，lotteryNum=${lotteryNum ?? "?"}；接口无档位列表，将向上探测 ${CUMULATIVE_PROBE_LIMIT} 档）`,
+      `${tokenName} 档位推导: 起点 ${startId}（来源 ${source}，已领 ${ids.join(",") || "无"}，lotteryNum=${lotteryNum ?? "?"}；接口无档位列表，将从起点逐档向上领取，最多 ${CUMULATIVE_CLAIM_LIMIT} 档）`,
       ids.length > 0 ? "info" : "warning",
     );
     return { startId };
   };
 
-  /** 从推导起点向上探测：逐档 +1 尝试，成功一档即记录并停止，全部被拒则停下并给出结论 */
+  /**
+   * 从推导起点逐档向上领取：成功一档就继续下一档，
+   * 直到某档被服务端拒绝（已领完/当前不可领）或返回无奖励为止；
+   * 最多尝试 CUMULATIVE_CLAIM_LIMIT 档，避免异常情况下无限请求。
+   */
   const runCumulativeClaim = async (tokenId, tokenName) => {
     const { startId } = await resolveCumulativeStart(tokenId, tokenName);
     const set = claimedCumulativeCache.get(tokenId);
     const tried = [];
     let claimed = 0;
+    let stopReason = `已连续领取 ${CUMULATIVE_CLAIM_LIMIT} 档，达到单次上限`;
 
-    for (let offset = 0; offset < CUMULATIVE_PROBE_LIMIT; offset++) {
-      if (shouldStop.value) break;
+    for (let offset = 0; offset < CUMULATIVE_CLAIM_LIMIT; offset++) {
+      if (shouldStop.value) {
+        stopReason = "批量任务被停止";
+        break;
+      }
       const id = startId + offset;
       if (set?.has(id)) {
         tried.push(`${id} 已领`);
-        continue;
+        stopReason = `档位${id}已在已领集合中`;
+        break;
       }
       try {
         const reward = await claimOneCumulative(tokenId, id);
         if (reward.length === 0) {
           tried.push(`${id} 无奖励`);
           log(
-            `${tokenName} 抽奖达标探测 ${id} 档: 无奖励返回，继续向上`,
+            `${tokenName} 抽奖达标 ${id} 档: 无奖励返回（档位已领完/当前不可领），停止`,
             "info",
           );
-        } else {
-          tried.push(`${id} 成功`);
-          log(
-            `${tokenName} 抽奖达标探测 ${id} 档: 领取成功 ${formatReward(reward)}（已记录该档，停止探测）`,
-            "success",
-          );
-          claimed++;
+          stopReason = `档位${id}无奖励返回（已领完或当前不可领）`;
           break;
         }
-      } catch (error) {
-        tried.push(`${id} 被拒`);
+        tried.push(`${id} 成功:${formatReward(reward)}`);
         log(
-          `${tokenName} 抽奖达标探测 ${id} 档: 被拒（${error?.message || "未知错误"}），继续向上`,
-          "info",
+          `${tokenName} 抽奖达标 ${id} 档: 领取成功 ${formatReward(reward)}，继续下一档`,
+          "success",
         );
+        claimed++;
+      } catch (error) {
+        const msg = error?.message || "未知错误";
+        tried.push(`${id} 失败:${msg}`);
+        // 服务器业务错误（带错误码）→ 档位已领完/当前不可领；其它 → 请求异常
+        if (/服务器错误/.test(msg)) {
+          log(
+            `${tokenName} 抽奖达标 ${id} 档: 被拒（${msg}：档位已领完/当前不可领），停止`,
+            "info",
+          );
+          stopReason = `档位${id}被拒（已领完或当前不可领）`;
+        } else {
+          log(
+            `${tokenName} 抽奖达标 ${id} 档: 请求异常（${msg}），停止`,
+            "error",
+          );
+          stopReason = `档位${id}请求异常: ${msg}`;
+        }
+        break;
       }
       await delay(commandDelay);
     }
 
-    const conclusion = tried.join("，") || "无可探测档位";
-    if (claimed > 0) {
-      log(`${tokenName} 抽奖达标: 起点 ${startId}，探测结果 ${conclusion}`, "info");
-    } else {
-      log(
-        `${tokenName} 抽奖达标: 起点 ${startId} 起连续探测 ${CUMULATIVE_PROBE_LIMIT} 档均未成功（${conclusion}），已停止，请核对档位ID/活动配置`,
-        "warning",
-      );
-    }
+    log(
+      `${tokenName} 抽奖达标: 起点 ${startId}，共领 ${claimed} 档（${tried.join("，") || "无可领取档位"}）；停止原因: ${stopReason}`,
+      claimed > 0 ? "success" : "info",
+    );
     return claimed;
   };
 
@@ -626,52 +686,83 @@ export function createTasksFengyiJiangdong(deps) {
 
   /**
    * 抽奖：times=1 单抽、times=10 十连。
-   * 十连时先读抽奖券（道具 5295）数量再决定实际请求：
-   *  - 券 >= 10 → 发一次 times:10
-   *  - 0 < 券 < 10 → 按剩余张数改为单抽，循环发 times:1
-   *  - 券 = 0 → 只记日志，不发请求
-   *  - 数量读取失败 → 直接按所选次数请求，失败时日志显示服务端真实错误
+   * @param {boolean} enforceDailyLimit 只有一键完成传 true：按当日已抽数裁剪并累计当日额度；
+   *   单独点「抽奖」传 false（默认），完全不检查/不消耗当日额度，只按券数决定实际次数。
+   *  - 券 >= 计划次数时按 times:10 发一次，否则循环 times:1；
+   *  - 券 = 0 → 只记日志不发请求；
+   *  - 券数读取失败 → 直接按所选次数请求，失败时日志显示服务端真实错误。
    */
-  const doLottery = async (token, tokenId, times) => {
-    let plan = times;
-    let useTenDraw = times === 10;
+  const doLottery = async (token, tokenId, times, enforceDailyLimit = false) => {
+    const used = enforceDailyLimit ? readDailyDraw(tokenId) : 0;
+    const remainingToday = enforceDailyLimit
+      ? LOTTERY_DAILY_LIMIT - used
+      : Number.POSITIVE_INFINITY;
+    if (enforceDailyLimit && remainingToday <= 0) {
+      log(
+        `${token.name} 当日已抽 ${used}/${LOTTERY_DAILY_LIMIT} 抽，达到一键完成每日上限，跳过本次抽奖`,
+        "warning",
+      );
+      return 0;
+    }
 
-    if (times === 10) {
+    let plan = times === 10 ? 10 : 1;
+    let useTenDraw = plan === 10;
+    const reasons = [];
+
+    if (plan === 10) {
       const tickets = await readLotteryTicketCount(tokenId);
       if (tickets === null) {
         log(
-          `${token.name} 抽奖券数量读取失败（role_getroleinfo.items[${LOTTERY_TICKET_ITEM_ID}]），直接按十连抽请求，实际结果以服务端返回为准`,
+          `${token.name} 抽奖券数量读取失败（role_getroleinfo.items[${LOTTERY_TICKET_ITEM_ID}]），按所选次数请求，实际结果以服务端返回为准`,
           "warning",
         );
       } else if (tickets <= 0) {
-        log(`${token.name} 抽奖券不足（当前 ${tickets} 张），不发起抽奖`, "warning");
-        return;
-      } else if (tickets < 10) {
-        plan = tickets;
-        useTenDraw = false;
         log(
-          `${token.name} 抽奖券不足10张（当前 ${tickets} 张），改为单抽 ${plan} 次`,
+          `${token.name} 抽奖券不足（当前 ${tickets} 张），跳过抽奖${enforceDailyLimit ? `（当日已抽 ${used}/${LOTTERY_DAILY_LIMIT}）` : ""}`,
           "warning",
         );
-      } else {
-        log(`${token.name} 抽奖券 ${tickets} 张，执行十连抽`, "info");
+        return 0;
+      } else if (tickets < 10) {
+        plan = tickets;
+        reasons.push(`抽奖券仅 ${tickets} 张`);
       }
     }
+
+    if (enforceDailyLimit && plan > remainingToday) {
+      plan = remainingToday;
+      reasons.push(
+        `当日已抽 ${used}/${LOTTERY_DAILY_LIMIT}，仅剩 ${remainingToday} 抽`,
+      );
+    }
+    if (plan < 10) useTenDraw = false;
+    if (plan <= 0) {
+      log(
+        `${token.name} 当日已抽 ${used}/${LOTTERY_DAILY_LIMIT} 抽，无可抽次数，跳过`,
+        "warning",
+      );
+      return 0;
+    }
+
+    log(
+      `${token.name} ${enforceDailyLimit ? `当日已抽 ${used}/${LOTTERY_DAILY_LIMIT} 抽，` : ""}本次计划 ${plan} 抽${reasons.length ? `（${reasons.join("；")}）` : ""}`,
+      "info",
+    );
 
     if (useTenDraw) {
       const res = await sendLottery(tokenId, 10);
       if (res.reward.length === 0) {
         log(
-          `${token.name} 十连抽未返回奖励（抽奖券不足或服务端拒绝）`,
+          `${token.name} 十连抽未返回奖励（抽奖券不足或服务端拒绝）${enforceDailyLimit ? `，当日累计 ${used}/${LOTTERY_DAILY_LIMIT}` : ""}`,
           "warning",
         );
-        return;
+        return 0;
       }
+      const total = enforceDailyLimit ? addDailyDraw(tokenId, 10) : 0;
       log(
-        `${token.name} 十连抽: ${formatReward(res.reward)} (累计${res.lotteryNum ?? "?"}次)`,
+        `${token.name} 十连抽: ${formatReward(res.reward)} (累计${res.lotteryNum ?? "?"}次)，本次执行 10 抽${enforceDailyLimit ? `，当日累计 ${total}/${LOTTERY_DAILY_LIMIT}` : ""}`,
         "success",
       );
-      return;
+      return 10;
     }
 
     let done = 0;
@@ -679,18 +770,22 @@ export function createTasksFengyiJiangdong(deps) {
       if (shouldStop.value) break;
       try {
         const res = await sendLottery(tokenId, 1);
+        done++;
+        const total = enforceDailyLimit ? addDailyDraw(tokenId, 1) : 0;
+        const dailyText = enforceDailyLimit
+          ? `，当日累计 ${total}/${LOTTERY_DAILY_LIMIT}`
+          : "";
         if (res.reward.length === 0) {
           log(
-            `${token.name} 单抽第${i}/${plan}次未返回奖励（抽奖券不足或服务端拒绝）`,
+            `${token.name} 单抽第${i}/${plan}次未返回奖励（抽奖券不足或服务端拒绝）${dailyText}`,
             "warning",
           );
         } else {
           log(
-            `${token.name} 单抽第${i}/${plan}次: ${formatReward(res.reward)} (累计${res.lotteryNum ?? "?"}次)`,
+            `${token.name} 单抽第${i}/${plan}次: ${formatReward(res.reward)} (累计${res.lotteryNum ?? "?"}次)${dailyText}`,
             "success",
           );
         }
-        done++;
       } catch (error) {
         log(
           `${token.name} 单抽第${i}/${plan}次失败: ${error?.message || "未知错误"}，停止剩余 ${plan - i} 次`,
@@ -701,9 +796,10 @@ export function createTasksFengyiJiangdong(deps) {
       if (i < plan) await delay(commandDelay);
     }
     log(
-      `${token.name} 抽奖完成: 单抽 ${done}/${plan} 次`,
+      `${token.name} 抽奖完成: 本次计划 ${plan} 抽，实际执行 ${done} 抽${enforceDailyLimit ? `，当日累计 ${readDailyDraw(tokenId)}/${LOTTERY_DAILY_LIMIT}` : ""}`,
       done > 0 ? "success" : "warning",
     );
+    return done;
   };
 
   /** 抽奖次数达标：档位自动推导，返回本次领取档数 */
@@ -786,11 +882,11 @@ export function createTasksFengyiJiangdong(deps) {
       doSign(actId, token, tokenId),
     );
 
-  /** 抽奖（1 抽 / 10 抽，十连券不足时降级为单抽循环） */
+  /** 抽奖（1 抽 / 10 抽，十连券不足时降级为单抽循环）；单独点击不受一键完成的每日 10 抽上限影响 */
   const batchFengyiLottery = async (times = 10) =>
     runBatch(
       times === 10 ? "凤仪江东抽奖(10抽)" : "凤仪江东抽奖(1抽)",
-      (_resolved, token, tokenId) => doLottery(token, tokenId, times),
+      (_resolved, token, tokenId) => doLottery(token, tokenId, times, false),
     );
 
   /** 抽奖次数达标奖励领取（档位自动推导） */
@@ -827,12 +923,12 @@ export function createTasksFengyiJiangdong(deps) {
     runBatch("凤仪江东一键完成", async ({ actId }, token, tokenId) => {
       const steps = [
         { name: "签到", run: () => doSign(actId, token, tokenId) },
-        { name: "10连抽", run: () => doLottery(token, tokenId, 10) },
+        { name: "10连抽", run: () => doLottery(token, tokenId, 10, true) },
         { name: "每日任务", run: () => doDailyTasks(actId, token, tokenId) },
         { name: "本期任务", run: () => doPeriodTasks(actId, token, tokenId) },
         { name: "战令通行证", run: () => doPassRewards(actId, token, tokenId) },
         { name: "抽奖达标", run: () => doLotteryCumulative(token, tokenId) },
-        { name: "10连抽(第二轮)", run: () => doLottery(token, tokenId, 10) },
+        { name: "10连抽(第二轮)", run: () => doLottery(token, tokenId, 10, true) },
         { name: "每日任务(第二轮)", run: () => doDailyTasks(actId, token, tokenId) },
         { name: "本期任务(第二轮)", run: () => doPeriodTasks(actId, token, tokenId) },
         { name: "战令通行证(第二轮)", run: () => doPassRewards(actId, token, tokenId) },
