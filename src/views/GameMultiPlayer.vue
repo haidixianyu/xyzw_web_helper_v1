@@ -1,5 +1,9 @@
 <template>
-  <div class="multi-game-page">
+  <div
+    class="multi-game-page"
+    :style="pageStyle"
+    @wheel.capture="handlePageWheelCapture"
+  >
     <header class="multi-game-toolbar">
       <button class="toolbar-button" type="button" @click="goToTokens">
         ← 返回 Token 管理
@@ -13,9 +17,37 @@
       >
         {{ skippedSummary }}
       </span>
+      <div class="toolbar-add">
+        <n-select
+          v-model:value="selectedNewAccountId"
+          :options="availableAccountOptions"
+          placeholder="选择账号"
+          :disabled="!availableAccountOptions.length || isAddingWindow"
+          size="small"
+          clearable
+          style="width: 180px"
+        />
+        <button
+          class="toolbar-button add-button"
+          type="button"
+          :disabled="!selectedNewAccountId || isAddingWindow"
+          @click="addWindowForSelectedAccount"
+        >
+          {{ isAddingWindow ? "添加中…" : "新增窗口" }}
+        </button>
+      </div>
       <span class="toolbar-warning">
         在窗口标题栏滚动可横向浏览；按住 Ctrl + 滚轮缩放页面，可同时查看更多账号
       </span>
+      <button
+        v-if="pageZoom !== 1"
+        class="zoom-reset"
+        type="button"
+        title="重置页面缩放为 100%"
+        @click="pageZoom = 1"
+      >
+        缩放 {{ Math.round(pageZoom * 100) }}%
+      </button>
       <n-popover trigger="hover" placement="bottom-end" :width="360">
         <template #trigger>
           <button class="crash-help-trigger" type="button">页面崩溃？</button>
@@ -51,6 +83,7 @@
         v-for="frame in frames"
         :key="frame.scopeId"
         class="game-panel"
+        :class="{ 'is-collapsed': collapsedFrames[frame.scopeId] }"
         :style="{ order: frame.order }"
       >
         <header class="game-panel-header">
@@ -115,6 +148,23 @@
             </template>
             确定关闭“{{ frame.name }}”的游戏窗口吗？
           </n-popconfirm>
+          <button
+            class="collapse-button"
+            type="button"
+            :title="
+              collapsedFrames[frame.scopeId]
+                ? `展开 ${frame.name} 的游戏窗口`
+                : `收起 ${frame.name} 的游戏窗口`
+            "
+            :aria-label="
+              collapsedFrames[frame.scopeId]
+                ? `展开 ${frame.name} 的游戏窗口`
+                : `收起 ${frame.name} 的游戏窗口`
+            "
+            @click="toggleFrameCollapsed(frame.scopeId)"
+          >
+            {{ collapsedFrames[frame.scopeId] ? "展开" : "收起" }}
+          </button>
         </header>
 
         <div class="game-frame-shell">
@@ -163,7 +213,10 @@ import {
   ref,
 } from "vue";
 import { useRouter, useRoute } from "vue-router";
+import { useTokenStore } from "@/stores/tokenStore";
+import useIndexedDB from "@/hooks/useIndexedDB";
 import {
+  appendMultiGameSession,
   buildMultiGameFrameSrc,
   closeMultiGameSession,
   moveMultiGameSession,
@@ -173,20 +226,22 @@ import {
 
 const router = useRouter();
 const route = useRoute();
+const tokenStore = useTokenStore();
+const { getArrayBuffer } = useIndexedDB();
 const FRAME_LOAD_TIMEOUT_MS = 45_000;
 const launch = ref(readLaunchSafely());
 const gameStrip = ref(null);
 const movingFrame = ref(false);
 let stripScrollTarget = 0;
 let stripScrollAnimationId = 0;
-const frameDomOrder = (launch.value?.sessions || []).map(
-  (session) => session.scopeId,
+const frameDomOrder = ref(
+  (launch.value?.sessions || []).map((session) => session.scopeId),
 );
 const frames = computed(() => {
   const sessionsByScope = new Map(
     (launch.value?.sessions || []).map((session) => [session.scopeId, session]),
   );
-  return frameDomOrder
+  return frameDomOrder.value
     .map((scopeId) => sessionsByScope.get(scopeId))
     .filter(Boolean)
     .map((session) => ({
@@ -194,7 +249,7 @@ const frames = computed(() => {
       src: buildMultiGameFrameSrc(
         import.meta.env.BASE_URL,
         session,
-        route.query.env === "v2" ? "v2" : "v1",
+        route.query.env === "v2" ? "v2" : route.query.env === "v3" ? "v3" : "v1",
       ),
     }));
 });
@@ -208,6 +263,18 @@ const frameStates = reactive(
     ]),
   ),
 );
+const selectedNewAccountId = ref(null);
+const isAddingWindow = ref(false);
+const collapsedFrames = reactive({});
+const PAGE_ZOOM_MIN = 0.4;
+const PAGE_ZOOM_MAX = 1.5;
+const pageZoom = ref(1);
+// zoom 会缩放 fixed 元素的实际渲染尺寸, 用反向百分比补偿让页面仍铺满视口
+const pageStyle = computed(() => ({
+  zoom: pageZoom.value,
+  width: `${100 / pageZoom.value}%`,
+  height: `${100 / pageZoom.value}%`,
+}));
 
 const skippedDetails = computed(() =>
   (launch.value?.failures || [])
@@ -225,6 +292,19 @@ const skippedSummary = computed(() => {
     failures.length > 2 ? "…" : ""
   }`;
 });
+const availableAccountOptions = computed(() => {
+  const openTokenIds = new Set(
+    (launch.value?.sessions || []).map((session) => session.tokenId),
+  );
+  return tokenStore.gameTokens
+    .filter((token) => !openTokenIds.has(token.id))
+    .map((token) => ({
+      label: token.server
+        ? `${token.name || token.id}（${token.server}）`
+        : token.name || token.id,
+      value: token.id,
+    }));
+});
 
 function failureReason(reason) {
   return {
@@ -232,6 +312,22 @@ function failureReason(reason) {
     "read-failed": "读取 BIN 失败",
     "convert-failed": "转换 BIN 失败",
   }[reason] || "准备失败";
+}
+
+function adjustPageZoom(deltaY) {
+  const factor = deltaY < 0 ? 1.1 : deltaY > 0 ? 1 / 1.1 : 1;
+  pageZoom.value = Math.min(
+    PAGE_ZOOM_MAX,
+    Math.max(PAGE_ZOOM_MIN, Math.round(pageZoom.value * factor * 100) / 100),
+  );
+}
+
+// 捕获阶段拦截 Ctrl+滚轮: 阻止浏览器默认缩放, 改为页面级缩放
+function handlePageWheelCapture(event) {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  adjustPageZoom(event.deltaY);
 }
 
 function readLaunchSafely() {
@@ -408,6 +504,10 @@ function closeFrame(frame) {
     clearFrameTimeout(frame.scopeId);
     frameElements.delete(frame.scopeId);
     delete frameStates[frame.scopeId];
+    delete collapsedFrames[frame.scopeId];
+    frameDomOrder.value = frameDomOrder.value.filter(
+      (scopeId) => scopeId !== frame.scopeId,
+    );
     launch.value = updatedLaunch;
   } catch (error) {
     console.error("Unable to close MultiGame frame:", error);
@@ -415,7 +515,89 @@ function closeFrame(frame) {
   }
 }
 
+function ensureFrameState(scopeId) {
+  if (!frameStates[scopeId]) {
+    frameStates[scopeId] = { status: "loading", revision: 0 };
+  }
+}
+
+function toggleFrameCollapsed(scopeId) {
+  collapsedFrames[scopeId] = !collapsedFrames[scopeId];
+}
+
+function addWindowFailureMessage(reason, token) {
+  const name = token?.name || "该账号";
+  return (
+    {
+      "already-open": `${name} 已经在窗口中打开，无需重复添加`,
+      "missing-bin": `${name} 缺少 BIN 数据，无法打开`,
+      "read-failed": `${name} 的 BIN 数据读取失败，请重试`,
+      "convert-failed": `${name} 的 BIN 数据转换失败，请重试`,
+    }[reason] || `${name} 新增窗口失败，请重试`
+  );
+}
+
+async function addWindowForSelectedAccount() {
+  const tokenId = selectedNewAccountId.value;
+  if (!tokenId || isAddingWindow.value) return;
+  const token = tokenStore.gameTokens.find((item) => item.id === tokenId);
+  if (!token) {
+    selectedNewAccountId.value = null;
+    return;
+  }
+  isAddingWindow.value = true;
+  try {
+    const result = await appendMultiGameSession({
+      token,
+      getArrayBuffer,
+      localStorage: window.localStorage,
+      sessionStorage: window.sessionStorage,
+    });
+    if (!result.ok) {
+      window.alert(addWindowFailureMessage(result.reason, token));
+      return;
+    }
+    ensureFrameState(result.session.scopeId);
+    frameDomOrder.value = [...frameDomOrder.value, result.session.scopeId];
+    launch.value = result.launch;
+    selectedNewAccountId.value = null;
+    await nextTick();
+    armFrameTimeout(result.session.scopeId);
+    const strip = gameStrip.value;
+    if (strip) strip.scrollLeft = strip.scrollWidth;
+  } catch (error) {
+    console.error("Unable to add MultiGame frame:", error);
+    window.alert("新增游戏窗口失败，请重试");
+  } finally {
+    isAddingWindow.value = false;
+  }
+}
+
+// 游戏 iframe 内转发来的 Ctrl+滚轮缩放请求
+// (滚轮事件不会跨 iframe 冒泡, 由游戏壳页面 postMessage 转发)
+function handleZoomMessage(event) {
+  if (event.origin !== window.location.origin) return false;
+  const payload = event.data;
+  if (
+    payload?.channel !== "multi-game" ||
+    payload.version !== 1 ||
+    payload.type !== "zoom" ||
+    typeof payload.delta !== "number" ||
+    !Number.isFinite(payload.delta)
+  ) {
+    return false;
+  }
+  for (const scopeId of frameElements.keys()) {
+    if (frameElements.get(scopeId)?.contentWindow === event.source) {
+      adjustPageZoom(payload.delta);
+      return true;
+    }
+  }
+  return false;
+}
+
 function handleMessage(event) {
+  if (handleZoomMessage(event)) return;
   const result = resolveMultiGameFrameMessage({
     event,
     expectedOrigin: window.location.origin,
@@ -446,6 +628,8 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 1000;
+  display: flex;
+  flex-direction: column;
   color: #e5e7eb;
   background: #080b12;
 }
@@ -467,6 +651,8 @@ onUnmounted(() => {
 .move-button,
 .reload-button,
 .close-button,
+.collapse-button,
+.zoom-reset,
 .empty-card button,
 .frame-error button {
   border: 1px solid #475569;
@@ -484,9 +670,16 @@ onUnmounted(() => {
 .move-button:hover:not(:disabled),
 .reload-button:hover,
 .close-button:hover,
+.collapse-button:hover,
 .empty-card button:hover,
 .frame-error button:hover {
   background: #334155;
+}
+
+.toolbar-button:disabled,
+.add-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .toolbar-title {
@@ -506,6 +699,29 @@ onUnmounted(() => {
   margin-left: auto;
   color: #94a3b8;
   font-size: 12px;
+}
+
+.toolbar-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.add-button {
+  flex: none;
+}
+
+.zoom-reset {
+  flex: none;
+  padding: 3px 7px;
+  border-color: #1d4ed8;
+  color: #bfdbfe;
+  background: #1e3a8a;
+  font-size: 12px;
+}
+
+.zoom-reset:hover {
+  background: #1d4ed8;
 }
 
 
@@ -540,11 +756,12 @@ onUnmounted(() => {
 }
 .game-strip {
   box-sizing: border-box;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: flex-start;
   flex-flow: row nowrap;
   gap: 12px;
-  height: calc(100dvh - 52px);
   padding: 12px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -638,6 +855,25 @@ onUnmounted(() => {
   background: #7f1d1d;
 }
 
+.collapse-button {
+  flex: none;
+  padding: 3px 7px;
+  font-size: 12px;
+}
+
+.game-panel.is-collapsed {
+  flex: 0 0 180px;
+}
+
+.game-panel.is-collapsed .game-frame-shell {
+  display: none;
+}
+
+.game-panel.is-collapsed .move-button,
+.game-panel.is-collapsed .reload-button {
+  display: none;
+}
+
 .game-frame-shell {
   position: relative;
   height: auto;
@@ -673,7 +909,8 @@ onUnmounted(() => {
 
 .empty-state {
   display: grid;
-  height: calc(100dvh - 52px);
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 24px;
   place-items: center;
 }

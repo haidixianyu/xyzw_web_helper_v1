@@ -19,13 +19,14 @@ import { useRouter, useRoute } from 'vue-router'
 const router = useRouter()
 const route = useRoute()
 
-// env=v2 时加载新版游戏壳(public/game2, 微信渠道), 否则原版本(public/game)
-// v2 单人模式显式携带 bin 参数(账号绑定), 避免复用上次启动遗留的账号
+// env=v2 时加载新版游戏壳(public/game2, 微信渠道); env=v3 时加载暴风引擎壳(public/game3); 否则原版本(public/game)
+// v2/v3 单人模式显式携带 bin 参数(账号绑定), 避免复用上次启动遗留的账号
 const gameSrc = computed(() => {
-  const isV2 = route.query.env === 'v2'
-  const base =
-    import.meta.env.BASE_URL + (isV2 ? 'game2/index.html' : 'game/index.html')
-  if (!isV2 || !route.query.bin) return base
+  const env = route.query.env
+  const shell =
+    env === 'v3' ? 'game3/index.html' : env === 'v2' ? 'game2/index.html' : 'game/index.html'
+  const base = import.meta.env.BASE_URL + shell
+  if (!route.query.bin) return base
   return base + '?bin=' + encodeURIComponent(String(route.query.bin))
 })
 

@@ -40,6 +40,34 @@
 
     <script src="multi-game-storage-bridge.js" charset="utf-8"></script>
     <script type="text/javascript">
+      // Ctrl+滚轮缩放: 滚轮事件不会跨 iframe 传给父页面, 这里拦截后转发,
+      // 由多开页面(GamesMultiPlayer)汇总为页面级 zoom
+      (function () {
+        "use strict";
+        window.addEventListener(
+          "wheel",
+          function (event) {
+            if (!event.ctrlKey && !event.metaKey) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!window.parent || window.parent === window) return;
+            try {
+              window.parent.postMessage(
+                {
+                  channel: "multi-game",
+                  version: 1,
+                  type: "zoom",
+                  delta: Number(event.deltaY) || 0,
+                },
+                window.location.origin,
+              );
+            } catch (e) {}
+          },
+          { capture: true, passive: false },
+        );
+      })();
+    </script>
+    <script type="text/javascript">
       (function loadMultiGameRuntime() {
         "use strict";
 

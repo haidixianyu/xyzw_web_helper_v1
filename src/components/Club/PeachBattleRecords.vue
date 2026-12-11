@@ -769,6 +769,7 @@ import {
   formatBattleRecordsForExport,
   copyToClipboard
 } from '@/utils/clubBattleUtils'
+import { isSameGameValue } from '@/utils/gameValue.js'
 
 // 获取最近的周日日期
 // 如果今天是周日，返回今天的日期；否则返回上周日的日期
@@ -900,7 +901,7 @@ const handleImageError = (event) => {
 }
 
 const disabledDate = current => {
-  return (current.getDay() != 0) || current > Date.now()
+  return !isSameGameValue(current.getDay(), 0) || current > Date.now()
 }
 
 //日期选择时调用查询战绩方法

@@ -20,6 +20,10 @@
 (function () {
   "use strict";
 
+  // 防重复执行: v2(via bridge-shim loadSelectedFeatures)与静态加载可能同时存在
+  if (window.__XYZW_MAP_ZOOM_LOADED__) return;
+  window.__XYZW_MAP_ZOOM_LOADED__ = true;
+
   var ENABLE_KEY = "map_zoom_enabled_v1";
   var SCALE_KEY = "map_zoom_scale_v1";
   var FAB_POS_KEY = "map_zoom_fab_pos_v1"; // 🔍 悬浮按钮位置(可拖动)
@@ -595,6 +599,17 @@
       }
     }, 500);
   }
+
+  // 加载诊断: F12 Console 可直接确认补丁状态, 便于排查"视野没生效"类问题
+  try {
+    console.log(
+      "[map-zoom] 已加载: 启用=" +
+        (isEnabled() ? "开" : "关") +
+        ", 缩放=" +
+        getScale() +
+        " (开关键 map_zoom_enabled_v1, 游戏内🔍面板可实时调节)",
+    );
+  } catch (e) {}
 
   whenUiReady(buildPanel);
 })();

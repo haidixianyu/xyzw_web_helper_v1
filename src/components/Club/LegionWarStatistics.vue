@@ -616,6 +616,11 @@ const toggleBattlefieldEntry = async () => {
     legionWarStore.disconnect(true); // 强制断开
   } else {
     try {
+      // 已连接但未进场（或上次进场失败）时先完整断开，
+      // 重新拉取 battlefieldId/sid 后再连接，避免旧会话一直进不去
+      if (isConnected.value) {
+        legionWarStore.disconnect(true);
+      }
       await legionWarStore.connect();
     } catch (error) {
       message.error(error.message);

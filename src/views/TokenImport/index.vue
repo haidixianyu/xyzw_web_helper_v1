@@ -889,7 +889,7 @@ import {
   SyncCircle,
   TrashBin,
 } from "@vicons/ionicons5";
-import { NIcon, NAlert, useDialog, useMessage } from "naive-ui";
+import { NIcon, NAlert, NButton, useDialog, useMessage } from "naive-ui";
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { transformToken, scheduleAuthUserRequest } from "@/utils/token";
@@ -2179,9 +2179,9 @@ function convertBinToLx(buf) {
   return e;
 }
 
-// 游戏版本选择弹窗: v1=原版本(public/game, 抖音H5渠道) / v2=新游戏壳(public/game2, 微信渠道)
+// 游戏版本选择弹窗: v1=原版本(public/game, 抖音H5渠道) / v2=新游戏壳(public/game2, 微信渠道) / v3=暴风引擎壳(public/game3, 微信渠道, PR#452)
 function showGameVersionDialog(title, onPick) {
-  dialog.warning({
+  const d = dialog.warning({
     title,
     content: () =>
       h("div", { style: "line-height:2" }, [
@@ -2191,11 +2191,50 @@ function showGameVersionDialog(title, onPick) {
           { style: "margin:0" },
           "V2：新游戏壳（微信渠道，盐场/蟠桃无版本异常）",
         ),
+        h(
+          "p",
+          { style: "margin:0" },
+          "V3：暴风引擎壳（微信渠道，内置增强脚本与上号器桥接）",
+        ),
       ]),
-    positiveText: "V2 · 新游戏壳",
-    negativeText: "V1 · 原版本",
-    onPositiveClick: () => onPick("v2"),
-    onNegativeClick: () => onPick("v1"),
+    action: () =>
+      h(
+        "div",
+        { style: "display:flex;gap:8px;justify-content:flex-end" },
+        [
+          h(
+            NButton,
+            {
+              onClick: () => {
+                d.destroy();
+                onPick("v1");
+              },
+            },
+            { default: () => "V1 · 原版本" },
+          ),
+          h(
+            NButton,
+            {
+              onClick: () => {
+                d.destroy();
+                onPick("v2");
+              },
+            },
+            { default: () => "V2 · 新游戏壳" },
+          ),
+          h(
+            NButton,
+            {
+              type: "primary",
+              onClick: () => {
+                d.destroy();
+                onPick("v3");
+              },
+            },
+            { default: () => "V3 · 暴风引擎" },
+          ),
+        ],
+      ),
   });
 }
 
@@ -2224,7 +2263,9 @@ async function launchSelectedGames(env) {
       message.warning(`已跳过 ${failures.length} 个账号：${failedNames}`);
     }
     await router.push(
-      env === "v2" ? { path: "/multi-game", query: { env: "v2" } } : "/multi-game",
+      env === "v1"
+        ? "/multi-game"
+        : { path: "/multi-game", query: { env } },
     );
   } catch (error) {
     console.error("Batch game launch failed:", error);
@@ -2277,9 +2318,9 @@ const prepareSingleGameLaunch = async (env) => {
     localStorage.setItem("bin_file_list", JSON.stringify(binList));
   }
   router.push(
-    env === "v2"
-      ? { path: "/game", query: { env: "v2", bin: token.id } }
-      : "/game",
+    env === "v1"
+      ? "/game"
+      : { path: "/game", query: { env, bin: token.id } },
   );
 };
 

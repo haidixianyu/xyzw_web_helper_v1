@@ -1754,6 +1754,9 @@
             一键领取奖励
           </n-button>
         </n-space>
+        <div class="tower-share-tip">
+          每人每天可助力 {{ towerShareHelpLimit }} 个不同玩家，同一玩家只能助力一次。
+        </div>
         <!-- 卡片式布局：桌面多列网格，移动端单列堆叠 -->
         <div class="tower-share-list">
           <div
@@ -1803,27 +1806,39 @@
                   {{ row.helpersText }}
                 </span>
               </div>
-              <div class="tower-share-item tower-share-item-wide">
-                <span class="tower-share-item-label">我助力了谁</span>
-                <div v-if="row.helpedEmpty" class="tower-share-accept">
-                  <n-input
-                    v-model:value="row.acceptCode"
-                    size="small"
-                    placeholder="输入小号的分享码"
-                  />
-                  <n-button
-                    size="small"
-                    type="primary"
-                    :loading="row.status === '助力中…'"
-                    :disabled="towerShareLoading"
-                    @click="towerShareAcceptRow(row)"
-                  >
-                    助力
-                  </n-button>
-                </div>
-                <span v-else class="tower-share-item-value tower-share-item-value-left">
-                  {{ row.helpedText }}
+              <div
+                class="tower-share-item tower-share-item-wide tower-share-item-column"
+              >
+                <span class="tower-share-item-label">
+                  我助力了谁({{ row.helpedCount }}/{{ towerShareHelpLimit }})
                 </span>
+                <div class="tower-share-help-body">
+                  <span
+                    v-if="row.helpedCount > 0"
+                    class="tower-share-item-value tower-share-item-value-left"
+                  >
+                    {{ row.helpedText }}
+                  </span>
+                  <div v-if="!row.helpedFull" class="tower-share-accept">
+                    <n-input
+                      v-model:value="row.acceptCode"
+                      size="small"
+                      :placeholder="`输入分享码（今日还可助力 ${row.helpRemaining} 人）`"
+                    />
+                    <n-button
+                      size="small"
+                      type="primary"
+                      :loading="row.status === '助力中…'"
+                      :disabled="towerShareLoading"
+                      @click="towerShareAcceptRow(row)"
+                    >
+                      助力
+                    </n-button>
+                  </div>
+                  <span v-else class="tower-share-help-done">
+                    今日已助力 {{ towerShareHelpLimit }} 人，次数已用完
+                  </span>
+                </div>
               </div>
               <div class="tower-share-item tower-share-item-wide">
                 <span class="tower-share-item-label">任务进度</span>
@@ -9763,11 +9778,15 @@ const fetchStarInfo = async () => {
 // 协议(2026-10-06 抓包): evotower_getshareinfo/getsharecode/acceptsharebycode/claimsharetaskreward
 // inviteRoleIdMap=接受了我分享码的人(谁助力了我); helpRoleIdMap=我接受过其码的人(我助力了谁);
 // shareTaskMap:{taskId:{typ,progress,claimedProgress}}, progress>claimedProgress 即可领
+// 每人每天最多助力 3 个不同玩家，同一玩家只能助力一次（由游戏服最终校验）
+const towerShareHelpLimit = 3;
 const showTowerShareModal = ref(false);
 const towerShareLoading = ref(false);
 const towerShareRows = ref([]);
 const towerShareClaiming = ref(false);
 const towerShareNameCache = new Map();
+// 本次弹窗会话内已提交过的分享码（tokenId → Set），用于前端提前拦截重复助力同一人
+const towerShareUsedCodes = new Map();
 
 // 当前合成道具等级：mergeBox.taskMap 键后两位为档位等级，值非 0 表示已达成该档
 const towerShareMergeLevel = (mergeBox) => {
@@ -9828,7 +9847,9 @@ const fetchTowerShareRow = async (tokenId, name) => {
     shareCode: "",
     helpersText: "—",
     helpedText: "—",
-    helpedEmpty: true,
+    helpedCount: 0,
+    helpedFull: false,
+    helpRemaining: towerShareHelpLimit,
     acceptCode: "",
     tasks: [],
     status: "OK",
@@ -9862,7 +9883,9 @@ const fetchTowerShareRow = async (tokenId, name) => {
     shareTask.inviteRoleIdMap,
   );
   const helpedEntries = Object.entries(shareTask.helpRoleIdMap || {});
-  row.helpedEmpty = helpedEntries.length === 0;
+  row.helpedCount = helpedEntries.length;
+  row.helpedFull = row.helpedCount >= towerShareHelpLimit;
+  row.helpRemaining = Math.max(towerShareHelpLimit - row.helpedCount, 0);
   row.helpedText = await buildTowerShareRoleText(tokenId, shareTask.helpRoleIdMap);
   return row;
 };
@@ -9873,6 +9896,7 @@ const openTowerShareModal = () => {
     return;
   }
   showTowerShareModal.value = true;
+  towerShareUsedCodes.clear();
   refreshTowerShareInfo();
 };
 
@@ -9889,7 +9913,9 @@ const refreshTowerShareInfo = async () => {
     shareCode: "",
     helpersText: "…",
     helpedText: "…",
-    helpedEmpty: true,
+    helpedCount: 0,
+    helpedFull: false,
+    helpRemaining: towerShareHelpLimit,
     acceptCode: "",
     tasks: [],
     status: "读取中…",
@@ -9953,13 +9979,25 @@ const refreshTowerShareRow = async (row) => {
   }
 };
 
-// 行内助力：该账号接受小号的分享码（仅「我助力了谁」为空时显示入口）
+// 行内助力：该账号接受他人的分享码（未满 3 人时显示入口；同一人只能助力一次）
 const towerShareAcceptRow = async (row) => {
-  const code = (row.acceptCode || "").trim();
-  if (!code) {
-    message.warning(`${row.name}: 请先输入小号的分享码`);
+  if (row.helpedFull) {
+    message.warning(
+      `${row.name}: 今日已助力 ${towerShareHelpLimit} 人，不能再助力了`,
+    );
     return;
   }
+  const code = (row.acceptCode || "").trim();
+  if (!code) {
+    message.warning(`${row.name}: 请先输入要助力的分享码`);
+    return;
+  }
+  const usedCodes = towerShareUsedCodes.get(row.tokenId) || new Set();
+  if (usedCodes.has(code)) {
+    message.warning(`${row.name}: 该分享码已助力过，同一人只能助力一次`);
+    return;
+  }
+  const beforeCount = row.helpedCount;
   row.status = "助力中…";
   try {
     await ensureConnection(row.tokenId);
@@ -9969,12 +10007,19 @@ const towerShareAcceptRow = async (row) => {
       { shareCode: code },
       6000,
     );
+    usedCodes.add(code);
+    towerShareUsedCodes.set(row.tokenId, usedCodes);
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `${row.name} 助力成功（接受分享码 ${code}）`,
       type: "success",
     });
     await refreshTowerShareRow(row);
+    // 服务端若未新增助力对象，说明该玩家之前已助力过
+    if (row.helpedCount <= beforeCount) {
+      row.status = "该玩家已助力过";
+      message.warning(`${row.name}: 该玩家已助力过，同一人只能助力一次`);
+    }
   } catch (e) {
     row.status = `失败: ${e?.message || e}`;
     addLog({
@@ -11451,6 +11496,31 @@ const stopBatch = () => {
   /* 输入框不必占满整行，限制最大宽度 */
   max-width: 420px;
   margin-left: auto;
+}
+
+/* 助力对象列表与输入区上下排列 */
+.tower-share-item-column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.tower-share-help-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tower-share-help-done {
+  font-size: 12px;
+  color: #999;
+}
+
+.tower-share-tip {
+  font-size: 12px;
+  color: #909090;
+  line-height: 1.5;
 }
 
 .tower-share-code {

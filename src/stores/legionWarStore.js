@@ -18,6 +18,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   const lastUpdateTime = ref("");
   const isJoined = ref(false); // 是否已进入战场
   const connectedTokenId = ref(null); // 当前战场连接归属的账号
+  const connectionError = ref(""); // 最近一次连接异常，供页面提示
 
   // 引用计数，用于管理连接生命周期
   const subscriberCount = ref(0);
@@ -25,6 +26,8 @@ export const useLegionWarStore = defineStore("legionWar", () => {
 
   // WebSocket 实例
   let legionWarWebSocket = null;
+  // 主动断开时不把 onDisconnect/onError 当成异常提示
+  let manualDisconnect = false;
 
   // 与主连接一致: 存储的 token 可能是 base64/JSON 包装, 需解析出 actualToken 再拼 URL
   const extractActualToken = (base64String) => {
@@ -54,6 +57,16 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   // 但为了统一管理，简单的 toast 可以在这里处理，或者通过 global properties，或者不处理 UI 反馈只处理逻辑。
   // 最佳实践：Store 处理逻辑和状态，UI 反馈由组件根据 Store 状态变化或 Action 返回结果来处理。
   // 但为了方便，我们可以返回 Promise，组件 catch 错误显示。
+
+  // 等待主 WebSocket 就绪(页面刚打开时主连接可能还在握手)
+  const waitForMainSocket = async (tokenId, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (tokenStore.getWebSocketStatus(tokenId) === "connected") return true;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return tokenStore.getWebSocketStatus(tokenId) === "connected";
+  };
 
   // 连接 WebSocket
   const connect = async () => {
@@ -93,6 +106,11 @@ export const useLegionWarStore = defineStore("legionWar", () => {
 
     connecting.value = true;
     try {
+      // 0. 主连接未就绪时先等待, 否则 legion_getbattlefield 会直接失败
+      if (!(await waitForMainSocket(tokenId))) {
+        throw new Error("主连接未就绪，请稍后重试");
+      }
+
       // 1. 获取战场信息
       // 如果已经有 battlefieldId 且 token 没变，是否需要重新获取？
       // 为了安全起见，每次连接前重新获取 sid 和 battlefieldId
@@ -109,14 +127,21 @@ export const useLegionWarStore = defineStore("legionWar", () => {
 
       battlefieldId.value = getbattlefield.info.battlefieldId;
 
-      // 2. 构建 WS URL(解析出 actualToken, 去掉重复的 sid2 参数)
+      // 2. 构建 WS URL(解析出 actualToken, 去掉重复的 sid2 参数; 动态使用服务端下发的 domainName，若未提供则降级为默认)
       const actualToken = extractActualToken(tokenStore.selectedToken.token);
-      const baseWsUrl =
-        "wss://xxz-xyzw-new.hortorgames.com/agent" +
-        `?p=${encodeURIComponent(actualToken)}` +
-        `&e=x&sid2=${getbattlefield.info.sid}&lang=chinese`;
+      const warDomain =
+        getbattlefield.info.domainName ||
+        "wss://xxz-xyzw-new.hortorgames.com/agent";
+      const normalizedDomain =
+        warDomain.startsWith("ws://") || warDomain.startsWith("wss://")
+          ? warDomain
+          : `wss://${warDomain}`;
+
+      const queryDelimiter = normalizedDomain.includes("?") ? "&" : "?";
+      const baseWsUrl = `${normalizedDomain}${queryDelimiter}p=${encodeURIComponent(actualToken)}&e=x&sid2=${getbattlefield.info.sid}&lang=chinese`;
 
       // 3. 建立连接
+      manualDisconnect = false;
       legionWarWebSocket = new XyzwLegionWarWebSocketClient({
         url: baseWsUrl,
         utils: null,
@@ -168,6 +193,12 @@ export const useLegionWarStore = defineStore("legionWar", () => {
         isConnected.value = false;
         isJoined.value = false;
         connecting.value = false;
+        if (!manualDisconnect) {
+          connectionError.value =
+            event?.code === 1006
+              ? "盐场连接异常断开，请重新进入战场"
+              : "盐场连接已断开，请重新进入战场";
+        }
         // 不清除 validData，以便在断开后仍能看到最后的数据？或者清除？
         // 原组件中没有清除 validData (Map)，但 Statistics 组件也没有清除。
         // 为了体验，断开后保留最后数据比较好。
@@ -178,6 +209,9 @@ export const useLegionWarStore = defineStore("legionWar", () => {
         isConnected.value = false;
         isJoined.value = false;
         connecting.value = false;
+        if (!manualDisconnect) {
+          connectionError.value = "盐场连接出错，请重新进入战场";
+        }
       };
 
       legionWarWebSocket.init();
@@ -232,6 +266,8 @@ export const useLegionWarStore = defineStore("legionWar", () => {
   };
 
   const performDisconnect = () => {
+    // close() 触发的 onclose 是异步的, 标记要保持到下次 connect
+    manualDisconnect = true;
     if (legionWarWebSocket) {
       legionWarWebSocket.disconnect();
       legionWarWebSocket = null;
@@ -240,6 +276,7 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     isJoined.value = false;
     connecting.value = false;
     connectedTokenId.value = null;
+    connectionError.value = "";
     // validData.value = null; // 可选：是否清空数据
     battlefieldId.value = null;
     disconnectTimer = null;
@@ -263,6 +300,22 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     });
   };
 
+  /**
+   * 战场内命令请求：部分响应以推送形式到达（不回显请求 seq），
+   * 用「发送 + 等待下一条同名推送」实现。盐场阵容私有功能使用。
+   */
+  const warRequest = async (cmd, params = {}, timeoutMs = 8000) => {
+    if (!legionWarWebSocket || !isConnected.value) {
+      throw new Error('战场未连接');
+    }
+    const push = legionWarWebSocket.waitForPush(
+      cmd.endsWith('resp') ? cmd : `${cmd}resp`,
+      timeoutMs,
+    );
+    legionWarWebSocket.send(cmd, params);
+    return push;
+  };
+
   const fetchLegionDetail = async (legionId) => {
     if (!tokenStore.selectedToken) return;
     try {
@@ -280,6 +333,129 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     }
   };
 
+  /**
+   * 发起战斗（攻打玩家/部队）
+   * @param {number|string} targetCodeId 局内部队动态编号（非角色主服永久 roleId）
+   */
+  const startBattle = async (targetCodeId) => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    const codeId = Number(targetCodeId);
+    if (!codeId || Number.isNaN(codeId)) {
+      throw new Error("目标部队编号无效");
+    }
+    return await legionWarWebSocket.send("war_startbattle", {
+      battlefieldId: battlefieldId.value,
+      targetCodeId: codeId,
+    });
+  };
+
+  /**
+   * 攻打据点（攻城）
+   * @param {string} buildingId 据点编号（如 "1_1"）
+   */
+  const attackBuilding = async (buildingId) => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    return await legionWarWebSocket.send("war_startattackbuilding", {
+      battlefieldId: battlefieldId.value,
+      buildingId: String(buildingId),
+    });
+  };
+
+  /**
+   * 行军移动
+   * @param {string} target 目标据点或坐标
+   */
+  const startMarch = async (target) => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    return await legionWarWebSocket.send("war_startmarch", {
+      battlefieldId: battlefieldId.value,
+      target: String(target),
+    });
+  };
+
+  /**
+   * 同步出战阵容（盐场出战前置同步）
+   * @param {object} teamData 包含 battleTeam, lordWeaponId, petUId
+   */
+  const setBattleTeam = async (teamData = {}) => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    return await legionWarWebSocket.send("war_setbattleteam", {
+      battlefieldId: battlefieldId.value,
+      battleTeam: teamData.battleTeam || [],
+      lordWeaponId: teamData.lordWeaponId ?? 0,
+      petUId: teamData.petUId || "",
+    });
+  };
+
+  /**
+   * 自尽撤退
+   */
+  const suicide = async () => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    return await legionWarWebSocket.send("war_suicide", {
+      battlefieldId: battlefieldId.value,
+    });
+  };
+
+  /**
+   * 行军加速
+   * @param {number|string} marchId 行军编号
+   */
+  const speedUp = async (marchId) => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    return await legionWarWebSocket.send("war_speedup", {
+      battlefieldId: battlefieldId.value,
+      marchId,
+    });
+  };
+
+  /**
+   * 获取队伍详情
+   * @param {number|string} roleCodeId 局内部队编号
+   */
+  const getTeamInfo = async (roleCodeId) => {
+    if (!isConnected.value || !legionWarWebSocket) {
+      throw new Error("战场未连接");
+    }
+    if (!battlefieldId.value) {
+      throw new Error("未获取到战场ID");
+    }
+    return await legionWarWebSocket.send("war_getteaminfo", {
+      battlefieldId: battlefieldId.value,
+      roleCodeId: Number(roleCodeId),
+    });
+  };
+
   return {
     // State
     isConnected,
@@ -289,11 +465,20 @@ export const useLegionWarStore = defineStore("legionWar", () => {
     legionDetails,
     lastUpdateTime,
     isJoined,
+    connectionError,
 
     // Actions
     connect,
     disconnect,
     refreshData,
+    warRequest,
     fetchLegionDetail,
+    startBattle,
+    attackBuilding,
+    startMarch,
+    setBattleTeam,
+    suicide,
+    speedUp,
+    getTeamInfo,
   };
 });

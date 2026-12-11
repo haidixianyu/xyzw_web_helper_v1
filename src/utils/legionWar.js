@@ -1,4 +1,6 @@
-export const roadPointList = 
+import { isSameGameValue } from "./gameValue.js";
+
+export const roadPointList =
 [
   {
     "id": "20_16",
@@ -2739,7 +2741,7 @@ export class HexGraph{
     let found = false;
     while (queue.length > 0 && !found) {
       const currentNode = queue.shift(); // BFS是队列（先进先出）
-      if(currentNode.type!=9&&currentNode.belongsLegionId!=legionId){
+      if(!isSameGameValue(currentNode.type, 9)&&!isSameGameValue(currentNode.belongsLegionId, legionId)){
         continue;
       }
       // 遍历当前节点的所有邻接节点
@@ -2808,7 +2810,7 @@ const colorArray = [
       "killCnt": item.killCnt, //击杀数
       "level": item.level, //俱乐部等级
       "name": item.name, //俱乐部名称
-      "color": colorArray[item.color], //俱乐部颜色
+      "color": getLegionColor(item.color), //俱乐部颜色(官方色谱)
       "id": item.id, //俱乐部序号
       "memberCount": Object.keys(item.membersV2 || {}).length,
       "point": item.point, //老版的分
@@ -2930,6 +2932,120 @@ export const formatPower = (power) => {
   }
   if (power >= 10000) {
     return (power / 10000).toFixed(2) + '万'
+  }
+  return power.toString()
+}
+
+/**
+ * 官方建筑类型定义（对齐游戏客户端 types-tiled: BuildingType）
+ */
+export const BuildingType = Object.freeze({
+  None: 0,
+  Bronze: 1, // 铜矿（小矿，30分）
+  Silver: 2, // 银矿（中矿，50分）
+  Gold: 3, // 金矿（大矿，80分）
+  Home: 4, // 大本营
+  Fort: 5, // 要塞 / 箭塔（100分）
+  SaltPan: 6, // 决战盐山 / 核心盐场
+  Road: 9, // 道路
+})
+
+/** 核心盐盘中心坐标 */
+export const CORE_PAN_CENTER = "20_17"
+
+/** 核心盐盘环绕 6 节点坐标（对齐游戏客户端 MapGroupPositionMap） */
+export const CORE_SURROUNDING_POINTS = Object.freeze([
+  "19_16",
+  "19_17",
+  "20_16",
+  "20_18",
+  "21_16",
+  "21_17",
+])
+
+/**
+ * 官方 24 战队颜色列表（对齐游戏客户端 types-legionWar: WarLegionNameColor）
+ */
+export const WarLegionNameColor = Object.freeze([
+  "",
+  "#ffc43e",
+  "#00abff",
+  "#e5740f",
+  "#03832e",
+  "#0087ff",
+  "#1b57ce",
+  "#db2e69",
+  "#ff9c00",
+  "#c300aa",
+  "#a5af33",
+  "#009a64",
+  "#00e0d3",
+  "#7d3af9",
+  "#c7657e",
+  "#d881d9",
+  "#ef6452",
+  "#918900",
+  "#19939f",
+  "#3a1cd8",
+  "#a954c7",
+  "#969e71",
+  "#6de850",
+  "#ff6236",
+])
+
+/**
+ * 根据颜色索引获取官方战队颜色（1-based 对齐游戏官方色谱）
+ * @param {*} colorIndex 军团颜色索引
+ * @returns HEX 颜色字符串
+ */
+export const getLegionColor = (colorIndex) => {
+  const idx = Number(colorIndex)
+  if (idx >= 1 && idx < WarLegionNameColor.length) {
+    return WarLegionNameColor[idx]
+  }
+  if (idx >= 0 && idx + 1 < WarLegionNameColor.length) {
+    return WarLegionNameColor[idx + 1]
+  }
+  return '#667eea'
+}
+
+/**
+ * 获取建筑在六边形格子中的单字缩写标签
+ * @param {*} type BuildingType 类型数值
+ * @returns 单字缩写
+ */
+export const typeLabel = (type) => {
+  switch (type) {
+    case BuildingType.Bronze:
+      return '铜'
+    case BuildingType.Silver:
+      return '银'
+    case BuildingType.Gold:
+      return '金'
+    case BuildingType.Home:
+      return '本'
+    case BuildingType.Fort:
+      return '城'
+    case BuildingType.SaltPan:
+      return '核'
+    default:
+      return ''
+  }
+}
+
+/**
+ * 战力数值格式化（对齐 PR #440 实现）
+ * @param {*} power 战力数值
+ * @returns 带"亿"或"万"的格式化字符串
+ */
+export const formatPower = (power) => {
+  if (!power) return '0'
+  const num = Number(power)
+  if (num >= 100000000) {
+    return `${(num / 100000000).toFixed(2)}亿`
+  }
+  if (num >= 10000) {
+    return `${(num / 10000).toFixed(2)}万`
   }
   return power.toString()
 }

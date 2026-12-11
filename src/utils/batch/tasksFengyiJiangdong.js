@@ -27,10 +27,26 @@ const SIGN_MAX_DAY = 7;
 const PASS_REWARD_MAX_ROUNDS = 3;
 
 // 抽奖达标档位起始ID（无任何已领记录时从这里起领取）
-const CUMULATIVE_START_ID = 68;
+// 档位ID跨期连续递增：上一期为 68 起，本期（2026-12 新一期）实测为 135 起（日志抓包核实）
+// 仅在首次运行（无落盘、无流程内记录）时使用，之后由落盘的最大已领档位自续
+const CUMULATIVE_START_ID = 135;
 
 // 单次点击领取抽奖达标时最多尝试的档数（防止异常情况下无限请求）
 const CUMULATIVE_CLAIM_LIMIT = 10;
+
+// 起点档被拒且本次尚无成功领取时，向上跳探的偏移序列
+// （期与期之间档位ID存在空洞，如上期结束于 ~134 而本期从 135 起，
+//  落盘值落后时用指数偏移跳过整段已领/失效档位；被拒的探测请求无副作用）
+const GAP_PROBE_OFFSETS = [1, 2, 4, 8, 16, 32, 64, 128];
+
+// 跳探成功后向下回扫的最大档数（补领跳探时越过的可领档位）
+const GAP_SWEEP_MAX = 8;
+
+// 历史最大已领档位落盘键（localStorage，值为 {actId, id}；兼容旧版纯数字格式）
+// 档位ID跨期递增，全局存一份即可；actId 用于判断落盘是否属于当前期——
+// 期内可领档位连续（阈值随档位ID递增），被拒即"未达标"无需跳探，
+// 只有跨期（actId 不同）才可能存在档位空洞需要跳探
+const CUMULATIVE_LAST_KEY = "xyzw_fengyi_cumulative_last_v1";
 
 // 「一键完成」单账号每日抽奖上限（按北京时间日期统计，只统计一键完成发出的抽数）
 const LOTTERY_DAILY_LIMIT = 10;
@@ -246,8 +262,15 @@ export function createTasksFengyiJiangdong(deps) {
     return new Set(Object.keys(complete).filter((id) => !(id in claimedMap)));
   };
 
-  /** 签到记录缓存：activityId -> record（键为第几天，值为签到时间戳） */
+  /** 签到记录缓存：tokenId -> activityId -> record（键为第几天，值为签到时间戳） */
   const signRecordCache = new Map();
+
+  const getSignRecordCache = (tokenId) => {
+    if (!signRecordCache.has(tokenId)) {
+      signRecordCache.set(tokenId, new Map());
+    }
+    return signRecordCache.get(tokenId);
+  };
 
   /** 深度查找 commonActivityInfo（活动数据可能挂在 activity / body 等层级） */
   const findCommonActivityInfo = (node, depth = 0) => {
@@ -265,8 +288,9 @@ export function createTasksFengyiJiangdong(deps) {
    * 数据来源优先级：本次批量流程缓存（领取响应返回）> activity_get 的 commonActivityInfo。
    */
   const readSignRecord = async (tokenId, signActivityId) => {
-    if (signRecordCache.has(signActivityId)) {
-      return { record: signRecordCache.get(signActivityId), source: "本次流程缓存" };
+    const tokenCache = getSignRecordCache(tokenId);
+    if (tokenCache.has(signActivityId)) {
+      return { record: tokenCache.get(signActivityId), source: "本次流程缓存" };
     }
     try {
       const res = await tokenStore.sendMessageWithPromise(
@@ -277,7 +301,7 @@ export function createTasksFengyiJiangdong(deps) {
       );
       const record = findCommonActivityInfo(res)?.[signActivityId]?.record;
       if (record && typeof record === "object") {
-        signRecordCache.set(signActivityId, record);
+        tokenCache.set(signActivityId, record);
         return { record, source: "activity_get.commonActivityInfo" };
       }
       return { record: null, source: "activity_get 未返回该签到活动" };
@@ -323,7 +347,7 @@ export function createTasksFengyiJiangdong(deps) {
     );
     const record = findCommonActivityInfo(res)?.[signActivityId]?.record;
     if (record && typeof record === "object") {
-      signRecordCache.set(signActivityId, record);
+      getSignRecordCache(tokenId).set(signActivityId, record);
     }
     return res?.reward || [];
   };
@@ -415,6 +439,41 @@ export function createTasksFengyiJiangdong(deps) {
   // 注意：领取响应里的 cumulativeClaimedMap 只包含当次领取的那一个 id，必须自行合并
   const claimedCumulativeCache = new Map();
 
+  /** 读取落盘的历史最大已领档位（兼容旧版纯数字格式，actId 未知时为 0） */
+  const readLastCumulative = () => {
+    try {
+      const raw = localStorage.getItem(CUMULATIVE_LAST_KEY);
+      if (raw) {
+        try {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj === "object") {
+            return { actId: Number(obj.actId) || 0, id: Number(obj.id) || 0 };
+          }
+        } catch {
+          /* 旧格式：纯数字 */
+        }
+        const n = Number(raw);
+        if (Number.isInteger(n) && n > 0) return { actId: 0, id: n };
+      }
+    } catch {
+      /* 读取失败按无记录处理 */
+    }
+    return { actId: 0, id: 0 };
+  };
+
+  /** 落盘历史最大已领档位及所属期号（只增不减） */
+  const saveLastCumulative = (actId, id) => {
+    if (readLastCumulative().id >= id) return;
+    try {
+      localStorage.setItem(
+        CUMULATIVE_LAST_KEY,
+        JSON.stringify({ actId, id }),
+      );
+    } catch {
+      /* 写入失败不影响领取 */
+    }
+  };
+
   const mergeClaimedCumulative = (tokenId, map) => {
     if (!map || typeof map !== "object") return;
     if (!claimedCumulativeCache.has(tokenId)) {
@@ -441,13 +500,17 @@ export function createTasksFengyiJiangdong(deps) {
 
   /**
    * 解析本次的探测起点。
-   * 接口没有“档位列表/下一档位”字段（抓包核实，只返回 cumulativeClaimedMap）：
-   *  - activity_getlotteryinfo.lotteryInfo.cumulativeClaimedMap 返回已领集合，但可能不含全部已领、或未随刚完成的抽奖刷新；
+   * 接口没有“档位列表/下一档位”字段（抓包核实）：
+   *  - activity_getlotteryinfo.lotteryInfo.cumulativeClaimedMap 返回已领集合，
+   *    但可能不含全部已领、或未随刚完成的抽奖刷新；本期（2026-12）实测无任何已领时
+   *    甚至完全不返回该字段；
    *  - activity_claimlotterycumulativeresp.lotteryInfo.cumulativeClaimedMap 只含当次领取的那一档，需合并。
-   * 档位ID并非连续（实测已领 68/69 时 70/71 不可领而 72 可领），
-   * 因此“最大已领 + 1”只能当探测起点，实际领取由 runCumulativeClaim 向上逐档探测决定。
+   * 档位ID跨期连续递增（上期 68 起、本期 135 起），起点取「本次流程已领最大值、
+   * 落盘历史最大值」的更大者 +1，都没有时回退 CUMULATIVE_START_ID。
+   * 同时判断落盘记录是否属于当前期（samePeriod）：期内可领档位连续（阈值随档位ID
+   * 递增），起点被拒即"未达标"，无需跳探；仅跨期空洞才需要 runCumulativeClaim 跳探。
    */
-  const resolveCumulativeStart = async (tokenId, tokenName) => {
+  const resolveCumulativeStart = async (tokenId, tokenName, actId) => {
     let queryFailed = "";
     let lotteryNum;
     try {
@@ -470,82 +533,155 @@ export function createTasksFengyiJiangdong(deps) {
 
     const known = claimedCumulativeCache.get(tokenId);
     const ids = known ? [...known].sort((a, b) => a - b) : [];
-    const startId = ids.length > 0 ? Math.max(...ids) + 1 : CUMULATIVE_START_ID;
+    const { actId: persistedActId, id: persistedId } = readLastCumulative();
+    // 起点取「本次流程已领最大值、落盘历史最大值」的更大者 +1；都没有时回退本期起始档
+    const baseCandidates = [...ids, persistedId].filter((n) => n > 0);
+    const startId =
+      baseCandidates.length > 0
+        ? Math.max(...baseCandidates) + 1
+        : CUMULATIVE_START_ID;
+    // 落盘记录是否确定属于当前期：
+    //  - getlotteryinfo 返回过已领集合 → 服务端本期数据，期内连续；
+    //  - 落盘期号与当前期号一致；
+    //  - 旧版纯数字落盘（期号未知）但档位 ≥ 本期起始档 → 视为本期记录。
+    const samePeriod =
+      ids.length > 0 ||
+      persistedActId === actId ||
+      (persistedActId === 0 && persistedId >= CUMULATIVE_START_ID);
     let source;
-    if (ids.length === 0) {
-      source = `无已领记录，从起始档${queryFailed ? `（${queryFailed}）` : ""}`;
+    if (baseCandidates.length === 0) {
+      source = `无任何已领记录，从本期起始档${queryFailed ? `（${queryFailed}）` : ""}`;
+    } else if (ids.length === 0) {
+      source = `历史落盘（上次已领 ${persistedId}，期号 ${persistedActId || "未知"}）`;
     } else if (queryFailed) {
       source = `本次流程合并（getlotteryinfo: ${queryFailed}）`;
     } else {
       source = "getlotteryinfo + 本次流程合并";
     }
     log(
-      `${tokenName} 档位推导: 起点 ${startId}（来源 ${source}，已领 ${ids.join(",") || "无"}，lotteryNum=${lotteryNum ?? "?"}；接口无档位列表，将从起点逐档向上领取，最多 ${CUMULATIVE_CLAIM_LIMIT} 档）`,
-      ids.length > 0 ? "info" : "warning",
+      `${tokenName} 档位推导: 起点 ${startId}（来源 ${source}，本次已领 ${ids.join(",") || "无"}，落盘上次 ${persistedId || "无"}，lotteryNum=${lotteryNum ?? "?"}；接口无档位列表，逐档向上领取，最多领 ${CUMULATIVE_CLAIM_LIMIT} 档${samePeriod ? "，同期被拒即未达标" : "，跨期被拒时自动跳探"}）`,
+      baseCandidates.length > 0 ? "info" : "warning",
     );
-    return { startId };
+    return { startId, samePeriod };
   };
 
   /**
-   * 从推导起点逐档向上领取：成功一档就继续下一档，
-   * 直到某档被服务端拒绝（已领完/当前不可领）或返回无奖励为止；
-   * 最多尝试 CUMULATIVE_CLAIM_LIMIT 档，避免异常情况下无限请求。
+   * 从推导起点逐档向上领取：成功一档就继续下一档。
+   * 期内可领档位连续（阈值随档位ID递增），被拒即"未达标"，直接停止；
+   * 仅当起点不属于当前期（samePeriod=false，常见于跨期空洞、落盘值落后）且本次
+   * 尚无成功领取时，按 GAP_PROBE_OFFSETS 指数偏移向上跳探，找到可领档位后
+   * 继续逐档领取，并在收尾时向下回扫，补领被跳过的可领档位。
+   * 最多领取 CUMULATIVE_CLAIM_LIMIT 档，避免异常情况下无限请求。
    */
-  const runCumulativeClaim = async (tokenId, tokenName) => {
-    const { startId } = await resolveCumulativeStart(tokenId, tokenName);
+  const runCumulativeClaim = async (tokenId, tokenName, actId) => {
+    const { startId, samePeriod } = await resolveCumulativeStart(
+      tokenId,
+      tokenName,
+      actId,
+    );
     const set = claimedCumulativeCache.get(tokenId);
     const tried = [];
     let claimed = 0;
+    let firstClaimedId = 0;
+    let gapProbeIdx = -1;
     let stopReason = `已连续领取 ${CUMULATIVE_CLAIM_LIMIT} 档，达到单次上限`;
 
-    for (let offset = 0; offset < CUMULATIVE_CLAIM_LIMIT; offset++) {
+    let cursor = startId;
+    while (claimed < CUMULATIVE_CLAIM_LIMIT) {
       if (shouldStop.value) {
         stopReason = "批量任务被停止";
         break;
       }
-      const id = startId + offset;
-      if (set?.has(id)) {
-        tried.push(`${id} 已领`);
-        stopReason = `档位${id}已在已领集合中`;
+      await delay(commandDelay);
+      if (set?.has(cursor)) {
+        tried.push(`${cursor} 已领`);
+        stopReason = `档位${cursor}已在已领集合中`;
         break;
       }
       try {
-        const reward = await claimOneCumulative(tokenId, id);
+        const reward = await claimOneCumulative(tokenId, cursor);
         if (reward.length === 0) {
-          tried.push(`${id} 无奖励`);
+          tried.push(`${cursor} 无奖励`);
           log(
-            `${tokenName} 抽奖达标 ${id} 档: 无奖励返回（档位已领完/当前不可领），停止`,
+            `${tokenName} 抽奖达标 ${cursor} 档: 无奖励返回（档位已领完/当前不可领），停止`,
             "info",
           );
-          stopReason = `档位${id}无奖励返回（已领完或当前不可领）`;
+          stopReason = `档位${cursor}无奖励返回（已领完或当前不可领）`;
           break;
         }
-        tried.push(`${id} 成功:${formatReward(reward)}`);
+        tried.push(`${cursor} 成功:${formatReward(reward)}`);
         log(
-          `${tokenName} 抽奖达标 ${id} 档: 领取成功 ${formatReward(reward)}，继续下一档`,
+          `${tokenName} 抽奖达标 ${cursor} 档: 领取成功 ${formatReward(reward)}，继续下一档`,
           "success",
         );
         claimed++;
+        if (firstClaimedId === 0) firstClaimedId = cursor;
+        saveLastCumulative(actId, cursor);
+        cursor++;
       } catch (error) {
         const msg = error?.message || "未知错误";
-        tried.push(`${id} 失败:${msg}`);
+        tried.push(`${cursor} 失败:${msg}`);
         // 服务器业务错误（带错误码）→ 档位已领完/当前不可领；其它 → 请求异常
-        if (/服务器错误/.test(msg)) {
+        const businessReject = /服务器错误/.test(msg);
+        if (
+          businessReject &&
+          !samePeriod &&
+          firstClaimedId === 0 &&
+          gapProbeIdx < GAP_PROBE_OFFSETS.length - 1
+        ) {
+          gapProbeIdx++;
+          const next = startId + GAP_PROBE_OFFSETS[gapProbeIdx];
           log(
-            `${tokenName} 抽奖达标 ${id} 档: 被拒（${msg}：档位已领完/当前不可领），停止`,
+            `${tokenName} 抽奖达标 ${cursor} 档: 被拒（${msg}），跳探档位${next}`,
             "info",
           );
-          stopReason = `档位${id}被拒（已领完或当前不可领）`;
+          cursor = next;
+          continue;
+        }
+        if (businessReject) {
+          log(
+            samePeriod
+              ? `${tokenName} 抽奖达标 ${cursor} 档: 不可领取（${msg}：未达标或已领完），停止`
+              : `${tokenName} 抽奖达标 ${cursor} 档: 被拒（${msg}：档位已领完/当前不可领），停止`,
+            "info",
+          );
+          stopReason = samePeriod
+            ? `档位${cursor}不可领取（未达标：累计抽奖次数不足，或已领完）`
+            : `档位${cursor}被拒（已领完或当前不可领）`;
         } else {
           log(
-            `${tokenName} 抽奖达标 ${id} 档: 请求异常（${msg}），停止`,
+            `${tokenName} 抽奖达标 ${cursor} 档: 请求异常（${msg}），停止`,
             "error",
           );
-          stopReason = `档位${id}请求异常: ${msg}`;
+          stopReason = `档位${cursor}请求异常: ${msg}`;
         }
         break;
       }
-      await delay(commandDelay);
+    }
+
+    // 跨期跳探成功后：向下回扫，补领跳探时越过的可领档位
+    if (gapProbeIdx >= 0 && firstClaimedId > 0) {
+      let sweepId = firstClaimedId - 1;
+      let swept = 0;
+      while (sweepId > startId && swept < GAP_SWEEP_MAX && !shouldStop.value) {
+        try {
+          const reward = await claimOneCumulative(tokenId, sweepId);
+          if (reward.length === 0) break;
+          tried.push(`${sweepId} 回扫成功:${formatReward(reward)}`);
+          log(
+            `${tokenName} 抽奖达标 ${sweepId} 档（回扫）: 领取成功 ${formatReward(reward)}`,
+            "success",
+          );
+          claimed++;
+          saveLastCumulative(actId, sweepId);
+          sweepId--;
+          swept++;
+          await delay(commandDelay);
+        } catch {
+          // 回扫遇到不可领档位即结束（可领档位通常连续）
+          break;
+        }
+      }
     }
 
     log(
@@ -803,8 +939,8 @@ export function createTasksFengyiJiangdong(deps) {
   };
 
   /** 抽奖次数达标：档位自动推导，返回本次领取档数 */
-  const doLotteryCumulative = async (token, tokenId) => {
-    const claimed = await runCumulativeClaim(tokenId, token.name);
+  const doLotteryCumulative = async (actId, token, tokenId) => {
+    const claimed = await runCumulativeClaim(tokenId, token.name, actId);
     log(
       `${token.name} 抽奖达标: 本次领取 ${claimed} 档`,
       claimed > 0 ? "success" : "info",
@@ -891,8 +1027,8 @@ export function createTasksFengyiJiangdong(deps) {
 
   /** 抽奖次数达标奖励领取（档位自动推导） */
   const batchFengyiLotteryCumulative = async () =>
-    runBatch("凤仪江东抽奖达标", (_resolved, token, tokenId) =>
-      doLotteryCumulative(token, tokenId),
+    runBatch("凤仪江东抽奖达标", ({ actId }, token, tokenId) =>
+      doLotteryCumulative(actId, token, tokenId),
     );
 
   /** 每日任务达标奖励领取 */
@@ -927,12 +1063,12 @@ export function createTasksFengyiJiangdong(deps) {
         { name: "每日任务", run: () => doDailyTasks(actId, token, tokenId) },
         { name: "本期任务", run: () => doPeriodTasks(actId, token, tokenId) },
         { name: "战令通行证", run: () => doPassRewards(actId, token, tokenId) },
-        { name: "抽奖达标", run: () => doLotteryCumulative(token, tokenId) },
+        { name: "抽奖达标", run: () => doLotteryCumulative(actId, token, tokenId) },
         { name: "10连抽(第二轮)", run: () => doLottery(token, tokenId, 10, true) },
         { name: "每日任务(第二轮)", run: () => doDailyTasks(actId, token, tokenId) },
         { name: "本期任务(第二轮)", run: () => doPeriodTasks(actId, token, tokenId) },
         { name: "战令通行证(第二轮)", run: () => doPassRewards(actId, token, tokenId) },
-        { name: "抽奖达标(第二轮)", run: () => doLotteryCumulative(token, tokenId) },
+        { name: "抽奖达标(第二轮)", run: () => doLotteryCumulative(actId, token, tokenId) },
       ];
 
       let ok = 0;

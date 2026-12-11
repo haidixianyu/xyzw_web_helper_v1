@@ -40,6 +40,39 @@
     <script src="./login-injector.js?v=3" charset="utf-8"></script>
     <!-- GameBridge 适配层: 复用 v1 的 bin 凭据驱动登录/切服 -->
     <script src="./bridge-shim.js?v=9" charset="utf-8"></script>
+    <!-- 盐场/蟠桃视野缩放: 静态加载, 不依赖 boot-loader 的"场景就绪"门控
+         (该门控超时会静默跳过功能脚本, 导致盐场地图回到原生狭窄视野;
+          脚本自带 __XYZW_MAP_ZOOM_LOADED__ 守卫, 与 loadSelectedFeatures 双加载无冲突) -->
+    <script src="../game/map-zoom.js?v=1017c" charset="utf-8"></script>
+
+    <script>
+      // Ctrl+滚轮缩放: 滚轮事件不会跨 iframe 传给父页面, 这里拦截后转发,
+      // 由多开页面汇总为页面级 zoom
+      (function () {
+        "use strict";
+        window.addEventListener(
+          "wheel",
+          function (event) {
+            if (!event.ctrlKey && !event.metaKey) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!window.parent || window.parent === window) return;
+            try {
+              window.parent.postMessage(
+                {
+                  channel: "multi-game",
+                  version: 1,
+                  type: "zoom",
+                  delta: Number(event.deltaY) || 0,
+                },
+                window.location.origin,
+              );
+            } catch (e) {}
+          },
+          { capture: true, passive: false },
+        );
+      })();
+    </script>
 
     <script>
       (function () {

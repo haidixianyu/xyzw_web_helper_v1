@@ -55,6 +55,7 @@ const errorCodeMap = {
   4800040: "俱乐部没有报名",
   2100010: "活动未开放",
   11800010: "怪异寻宝暂无可领取的奖励（未达新档位或已领完）",
+  11700040: "抽奖达标档位当前不可领取（累计抽奖次数未达标或已领完）",
   2300080: "本轮已助威过，不可重复助威",
 };
 
@@ -607,9 +608,14 @@ export class XyzwWebSocketClient {
     this.socket = null;
     this.ack = 0;
     this.seq = 0;
+    this.wireSeq = 0; // 实际发到服务端的连续序号, 只在真正发送时占用
     this.sendQueue = [];
     this.sendQueueTimer = null;
     this.heartbeatTimer = null;
+    this.heartbeatStartTimer = null;
+    this.reconnectTimer = null;
+    this.reconnectResetTimer = null;
+    this.dialogResetTimer = null;
     this.heartbeatInterval = heartbeatMs;
     this.sendCache = $CacheManager.getCache(this.url, { timeout: 1000 });
 
@@ -637,10 +643,23 @@ export class XyzwWebSocketClient {
   init() {
     wsLogger.info(`连接: ${this.url.split("?")[0]}`);
 
-    this.intentionalClose = false;
-    this.socket = new WebSocket(this.url);
+    // 清理上一轮尚未执行的延迟重连, 避免重复建连
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.isReconnecting = false;
+    }
+    if (this.socket) this.disconnect();
 
-    this.socket.onopen = () => {
+    this.intentionalClose = false;
+    const socket = new WebSocket(this.url);
+    this.socket = socket;
+    this.wireSeq = 0;
+    this.ack = 0;
+
+    socket.onopen = () => {
+      // 旧连接的回调不能影响新连接
+      if (this.socket !== socket) return;
       wsLogger.info("连接成功");
       this.connected = true;
       // 启动心跳机制
@@ -650,7 +669,9 @@ export class XyzwWebSocketClient {
       if (this.onConnect) this.onConnect();
     };
 
-    this.socket.onmessage = (evt) => {
+    socket.onmessage = (evt) => {
+      // 旧连接的回调不能影响新连接
+      if (this.socket !== socket) return;
       try {
         let packet;
         if (typeof evt.data === "string") {
@@ -666,6 +687,7 @@ export class XyzwWebSocketClient {
           // 处理Blob数据
           // 收到Blob数据
           evt.data.arrayBuffer().then((buffer) => {
+            if (this.socket !== socket) return;
             try {
               packet = this.utils?.parse
                 ? this.utils.parse(buffer, "auto")
@@ -727,7 +749,7 @@ export class XyzwWebSocketClient {
               }
 
               // Promise 响应处理
-              this._handlePromiseResponse(packet);
+              if (this.socket === socket) this._handlePromiseResponse(packet);
             } catch (error) {
               gameLogger.error("Blob解析失败:", error.message);
             }
@@ -798,13 +820,15 @@ export class XyzwWebSocketClient {
         }
 
         // Promise 响应处理
-        this._handlePromiseResponse(packet);
+        if (this.socket === socket) this._handlePromiseResponse(packet);
       } catch (error) {
         gameLogger.error("消息处理失败:", error.message);
       }
     };
 
-    this.socket.onclose = (evt) => {
+    socket.onclose = (evt) => {
+      if (this.socket !== socket) return;
+      this.socket = null;
       wsLogger.info(`WebSocket 连接关闭: ${evt.code} ${evt.reason || ""}`);
       wsLogger.debug("关闭详情:", {
         code: evt.code,
@@ -825,7 +849,8 @@ export class XyzwWebSocketClient {
       }
     };
 
-    this.socket.onerror = (error) => {
+    socket.onerror = (error) => {
+      if (this.socket !== socket) return;
       wsLogger.error("WebSocket 错误:", error);
       this.connected = false;
       this._clearTimers();
@@ -929,35 +954,40 @@ export class XyzwWebSocketClient {
       return;
     }
 
-    this.isReconnecting = true;
     wsLogger.info("开始WebSocket重连...");
 
-    // 先断开现有连接
+    // 先取消旧会话的等待请求与队列, 再安排新的重连
     this.disconnect();
+    this.isReconnecting = true;
 
     // 延迟重连，避免过于频繁（使用 Worker 定时器，避免后台节流）
-    workerSetTimeout(() => {
+    const reconnectTimer = workerSetTimeout(() => {
+      if (this.reconnectTimer !== reconnectTimer) return;
+      this.reconnectTimer = null;
       try {
         this.init();
       } finally {
         // 无论成功或失败都重置重连状态
-        workerSetTimeout(() => {
+        const resetTimer = workerSetTimeout(() => {
+          if (this.reconnectResetTimer !== resetTimer) return;
+          this.reconnectResetTimer = null;
           this.isReconnecting = false;
         }, 2000); // 2秒后允许下次重连
+        this.reconnectResetTimer = resetTimer;
       }
     }, 1000);
+    this.reconnectTimer = reconnectTimer;
   }
 
   /** 断开连接 */
   disconnect() {
     // 标记为主动关闭：onclose 上报时会带 intentional 标记，上层据此跳过"刷新Token+自动重连"
     this.intentionalClose = true;
-    if (this.socket) {
-      this.socket.close();
-      this.socket = null;
-    }
+    const socket = this.socket;
+    this.socket = null;
     this.connected = false;
     this._clearTimers();
+    socket?.close();
   }
 
   /** debounceSend */
@@ -992,21 +1022,23 @@ export class XyzwWebSocketClient {
         this.dialogStatus = true;
         wsLogger.info("自动触发重连...");
         this.reconnect();
-        workerSetTimeout(() => {
+        const dialogTimer = workerSetTimeout(() => {
+          if (this.dialogResetTimer !== dialogTimer) return;
+          this.dialogResetTimer = null;
           this.dialogStatus = false;
         }, 2000);
+        this.dialogResetTimer = dialogTimer;
       }
     }
 
     // 移除特定命令的控制台直出日志，统一用 wsLogger 控制
 
     // 统一在入队时分配 seq，避免与 Promise 版本竞争导致重复
-    const assignedSeq =
-      options.seq !== undefined
-        ? options.seq
-        : cmd === "heart_beat"
-          ? 0
-          : ++this.seq;
+    const assignedSeq = options.request
+      ? options.request.seq
+      : cmd === "heart_beat"
+        ? 0
+        : ++this.seq;
 
     const task = {
       cmd,
@@ -1016,6 +1048,7 @@ export class XyzwWebSocketClient {
       sleep: options.sleep || 0,
       onSent: options.onSent,
       onError: options.onError,
+      request: options.request,
     };
 
     this.sendQueue.push(task);
@@ -1025,7 +1058,7 @@ export class XyzwWebSocketClient {
   /** Promise 版发送 */
   sendWithPromise(cmd, params = {}, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
-      if (!this.connected && !this.socket) {
+      if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) {
         return reject(new Error("WebSocket 连接已关闭"));
       }
 
@@ -1034,37 +1067,29 @@ export class XyzwWebSocketClient {
 
       // 设置 Promise 状态，使用seq作为键
       // 使用 Worker 定时器，避免后台标签页节流导致超时不准确
-      this.promises[requestSeq] = { resolve, reject, originalCmd: cmd, timer: null };
+      const request = {
+        resolve,
+        reject,
+        originalCmd: cmd,
+        seq: requestSeq,
+        timer: null,
+      };
+      this.promises[requestSeq] = request;
 
       // 超时处理
-      this.promises[requestSeq].timer = workerSetTimeout(() => {
-        delete this.promises[requestSeq];
-        reject(new Error(`请求超时: ${cmd} (${timeoutMs}ms)`));
+      request.timer = workerSetTimeout(() => {
+        this._rejectRequest(
+          request.seq,
+          new Error(`请求超时: ${cmd} (${timeoutMs}ms)`),
+        );
       }, timeoutMs);
 
-      // 发送消息，直接传递seq
-      this.send(cmd, params, {
-        seq: requestSeq,
-        onError: (err) => {
-          const pending = this.promises[requestSeq];
-          if (pending) {
-            workerClearTimeout(pending.timer);
-            delete this.promises[requestSeq];
-            const msg = String(err?.message || err);
-            pending.reject(
-              msg.includes("Unknown cmd")
-                ? new Error(
-                    `命令未注册: ${cmd}（请在 registerDefaultCommands 中注册）`,
-                  )
-                : err,
-            );
-          }
-        },
-        onSent: () => {
-          // 消息发送成功后，不要清除超时器，让它继续等待响应
-          // 只有在收到响应或超时时才清除
-        },
-      });
+      // 发送消息，直接传递 seq(真正发送时会重映射为服务端 wireSeq)
+      try {
+        this.send(cmd, params, { request });
+      } catch (error) {
+        this._rejectRequest(requestSeq, error);
+      }
     });
   }
 
@@ -1098,17 +1123,29 @@ export class XyzwWebSocketClient {
 
   /** 设置心跳 */
   _setupHeartbeat() {
+    const socket = this.socket;
     // 延迟3秒后开始发送第一个心跳，避免连接刚建立就发送
-    workerSetTimeout(() => {
-      if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
+    const heartbeatTimer = workerSetTimeout(() => {
+      if (this.heartbeatStartTimer !== heartbeatTimer) return;
+      this.heartbeatStartTimer = null;
+      if (
+        this.socket === socket &&
+        this.connected &&
+        socket?.readyState === WebSocket.OPEN
+      ) {
         wsLogger.debug("开始发送首次心跳");
         this.sendHeartbeat();
       }
     }, 3000);
+    this.heartbeatStartTimer = heartbeatTimer;
 
     // 设置定期心跳（使用 Worker 定时器，避免后台标签页节流）
     this.heartbeatTimer = workerSetInterval(() => {
-      if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
+      if (
+        this.socket === socket &&
+        this.connected &&
+        socket?.readyState === WebSocket.OPEN
+      ) {
         this.sendHeartbeat();
       } else {
         wsLogger.warn("心跳检查失败: 连接状态异常");
@@ -1120,20 +1157,32 @@ export class XyzwWebSocketClient {
   _processQueueLoop() {
     if (this.sendQueueTimer) workerClearInterval(this.sendQueueTimer);
 
+    const socket = this.socket;
     // 使用 Worker 定时器，避免后台标签页节流导致消息发送延迟
     this.sendQueueTimer = workerSetInterval(async () => {
       if (!this.sendQueue.length) return;
-      if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) return;
+      if (
+        this.socket !== socket ||
+        !this.connected ||
+        socket?.readyState !== WebSocket.OPEN
+      )
+        return;
 
       const task = this.sendQueue.shift();
       if (!task) return;
+      const request = task.request;
+      // 请求已被取消(超时/取消)时丢弃队列中的残留
+      if (request && this.promises[request.seq] !== request) return;
+      // 服务端序号必须连续: 取消或未真正发出的命令不占用序号
+      const wireSeq =
+        task.cmd === "heart_beat" && !request ? 0 : this.wireSeq + 1;
 
       try {
-        // 直接使用任务指定的 seq（已在入队时分配）
+        // 只在真正发送时占用服务端序号
         const raw = this.registry.build(
           task.cmd,
           this.ack,
-          task.seq,
+          wireSeq,
           task.params,
         );
 
@@ -1149,11 +1198,22 @@ export class XyzwWebSocketClient {
           });
         }
 
-        // 自增逻辑已在入队时统一处理，这里不再修改 this.seq
-
         // 编码并发送
         const bin = this.registry.encodePacket(raw);
-        this.socket?.send(bin);
+        if (
+          this.socket !== socket ||
+          !this.connected ||
+          socket.readyState !== WebSocket.OPEN
+        ) {
+          throw new Error("WebSocket 连接已关闭");
+        }
+        if (request) {
+          delete this.promises[request.seq];
+          request.seq = wireSeq;
+          this.promises[wireSeq] = request;
+        }
+        socket.send(bin);
+        if (wireSeq !== 0) this.wireSeq = wireSeq;
 
         if (this.showMsg || task.cmd === "heart_beat") {
           wsLogger.wsMessage("local", task.cmd, false);
@@ -1192,15 +1252,23 @@ export class XyzwWebSocketClient {
         // 可选延时
         if (task.sleep) await sleep(task.sleep);
       } catch (error) {
-        wsLogger.error(`发送消息失败: ${task.cmd}`, error);
         // 通知调用方发送失败（未注册命令/编码异常等），避免 promise 悬空到超时
+        if (request) this._rejectRequest(request.seq, error);
         task.onError?.(error);
+        wsLogger.error(`发送消息失败: ${task.cmd}`, error);
       }
     }, 50);
   }
 
   /** 处理 Promise 响应 */
   _handlePromiseResponse(packet) {
+    // 有编号的旧响应不能通过命令名匹配到另一笔请求, 包括未关联的 resp=0
+    const responseId = packet.resp;
+    const hasSequence =
+      typeof responseId === "number" ||
+      (typeof responseId === "string" && /^\d+$/.test(responseId));
+    if (hasSequence && !this.promises[responseId]) return;
+
     // 优先使用resp字段进行响应匹配（新的正确方式）
     if (packet.resp !== undefined && this.promises[packet.resp]) {
       const promiseData = this.promises[packet.resp];
@@ -1234,7 +1302,7 @@ export class XyzwWebSocketClient {
     }
 
     // 兼容旧的基于cmd名称的匹配方式（保留为向后兼容）
-    const cmd = packet.cmd;
+    const cmd = packet.cmd || (typeof responseId === "string" ? responseId : undefined);
     if (!cmd) return;
     const respCmdKey = typeof cmd === "string" ? cmd.toLowerCase() : cmd;
 
@@ -1501,8 +1569,46 @@ export class XyzwWebSocketClient {
     }
   }
 
-  /** 清理定时器 */
+  /**
+   * 取消一个等待中的请求, 并移除队列中尚未发送的条目
+   * @param {number} requestSeq 当前请求键(发送时会重映射为服务端 wireSeq)
+   * @param {Error} error 返回给调用方的错误; 已发出的报文无法撤回
+   */
+  _rejectRequest(requestSeq, error) {
+    const request = this.promises[requestSeq];
+    if (!request) return;
+    workerClearTimeout(request.timer);
+    delete this.promises[requestSeq];
+    this.sendQueue = this.sendQueue.filter((task) => task.seq !== requestSeq);
+    const msg = String(error?.message || error);
+    request.reject(
+      msg.includes("Unknown cmd")
+        ? new Error(
+            `命令未注册: ${request.originalCmd}（请在 registerDefaultCommands 中注册）`,
+          )
+        : error,
+    );
+  }
+
+  /** 取消连接上的请求、未发送命令和所有延迟回调 */
   _clearTimers() {
+    this.sendQueue.length = 0;
+    for (const field of [
+      "heartbeatStartTimer",
+      "reconnectTimer",
+      "reconnectResetTimer",
+      "dialogResetTimer",
+    ]) {
+      workerClearTimeout(this[field]);
+      this[field] = null;
+    }
+    this.isReconnecting = false;
+    this.dialogStatus = false;
+    for (const [id, request] of Object.entries(this.promises)) {
+      workerClearTimeout(request.timer);
+      delete this.promises[id];
+      request.reject(new Error("WebSocket 连接已关闭"));
+    }
     if (this.heartbeatTimer) {
       workerClearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;

@@ -55,6 +55,9 @@
     <!-- WS 日志抓取: 必须在游戏 bundle 定义 __require 之前安装拦截(与 v1 加载顺序一致),
          脚本内部按账号开关 ws_log_enabled:{账号id} 自判, 关闭时不做任何挂钩 -->
     <script src="../game/ws-capture.js?v=1017b" charset="utf-8"></script>
+    <!-- 盐场/蟠桃视野缩放: 静态加载, 不依赖 boot-loader 的"场景就绪"门控
+         (脚本自带 __XYZW_MAP_ZOOM_LOADED__ 守卫, 与 loadSelectedFeatures 双加载无冲突) -->
+    <script src="../game/map-zoom.js?v=1017c" charset="utf-8"></script>
     <script src="./boot-loader.js?v=20260810140000"></script>
     <link rel="stylesheet" crossorigin href="./assets/shell.css?v=20260810140000">
   </head>

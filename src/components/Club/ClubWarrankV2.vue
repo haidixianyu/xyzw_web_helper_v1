@@ -736,6 +736,7 @@ import {
 import { useTokenStore } from "@/stores/tokenStore";
 import html2canvas from "html2canvas";
 import { downloadCanvasAsImage } from "@/utils/imageExport";
+import { formatPower } from "@/utils/legionWar";
 import {
   Trophy,
   Refresh,
@@ -1868,18 +1869,6 @@ const getActiveAllianceCount = (alliance) => {
     }
     return memberAlliance === alliance;
   }).length;
-};
-
-// 格式化战�?
-const formatPower = (power) => {
-  if (!power) return "0";
-  if (power >= 100000000) {
-    return (power / 100000000).toFixed(2) + "亿";
-  }
-  if (power >= 10000) {
-    return (power / 10000).toFixed(2) + "万";
-  }
-  return power.toString();
 };
 
 const formatScore = (Score) => {

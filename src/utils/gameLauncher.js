@@ -142,6 +142,9 @@ export function buildMultiGameFrameSrc(baseUrl, session, gameVersion) {
   if (gameVersion === "v2") {
     return `${normalizeBaseUrl(baseUrl)}game2/multi.html?${query}`;
   }
+  if (gameVersion === "v3") {
+    return `${normalizeBaseUrl(baseUrl)}game3/index.html?${query}`;
+  }
   return `${normalizeBaseUrl(baseUrl)}game/multi-game.html?${query}`;
 }
 
@@ -277,6 +280,101 @@ export function moveMultiGameSession({ scopeId, direction, sessionStorage }) {
     JSON.stringify(updatedLaunch),
   );
   return updatedLaunch;
+}
+
+export async function appendMultiGameSession({
+  token,
+  getArrayBuffer,
+  localStorage,
+  sessionStorage,
+  randomUUID = createCompatibleRandomUUID,
+  now = () => Date.now(),
+}) {
+  let launch = readActiveMultiGameLaunch(sessionStorage);
+  if (!launch) {
+    launch = {
+      version: 1,
+      id: `launch-${uuidHex(randomUUID)}`,
+      createdAt: now(),
+      sessions: [],
+      failures: [],
+    };
+  }
+
+  if (launch.sessions.some((session) => session.tokenId === token.id)) {
+    return { ok: false, reason: "already-open", launch };
+  }
+
+  let buffer;
+  try {
+    buffer = await getArrayBuffer(token.id);
+    if (!buffer && token.name) buffer = await getArrayBuffer(token.name);
+  } catch {
+    return { ok: false, reason: "read-failed", launch };
+  }
+  if (!buffer) {
+    return { ok: false, reason: "missing-bin", launch };
+  }
+
+  let bytes;
+  try {
+    bytes = convertBinToLx(buffer);
+  } catch {
+    return { ok: false, reason: "convert-failed", launch };
+  }
+
+  const scopeId = `mg-${uuidHex(randomUUID)}`;
+  const order = launch.sessions.length;
+  const name = token.name || "Token";
+  const prefix = `multi-game:${scopeId}:`;
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+  const localEntries = [
+    [`${prefix}bin_data_${token.id}`, hex],
+    [`${prefix}current_bin_id`, token.id],
+    [
+      `${prefix}bin_file_list`,
+      JSON.stringify([
+        {
+          id: token.id,
+          name,
+          byteLength: buffer.byteLength,
+          size: `${(buffer.byteLength / 1024).toFixed(1)} KB`,
+          order: 0,
+        },
+      ]),
+    ],
+  ];
+
+  const session = { tokenId: token.id, name, scopeId, order };
+  const updatedLaunch = {
+    ...launch,
+    sessions: [...launch.sessions, session],
+  };
+
+  const attemptedLocalKeys = [];
+  try {
+    for (const [key, value] of localEntries) {
+      attemptedLocalKeys.push(key);
+      localStorage.setItem(key, value);
+    }
+    sessionStorage.setItem(
+      MULTI_GAME_ACTIVE_LAUNCH_KEY,
+      JSON.stringify(updatedLaunch),
+    );
+  } catch (error) {
+    for (const key of attemptedLocalKeys.reverse()) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // The persisted manifest remains authoritative even if cleanup is blocked.
+      }
+    }
+    throw error;
+  }
+  return { ok: true, launch: updatedLaunch, session };
 }
 
 export async function prepareMultiGameLaunch({

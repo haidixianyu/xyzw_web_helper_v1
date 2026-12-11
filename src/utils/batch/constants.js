@@ -244,6 +244,28 @@ export const defaultTaskForm = {
   enabled: true,
 };
 
+// 营地挑战任务配置
+// 来源：游戏包内置 ClubWarTaskConf（config bundle fd8da / COMMIT_ID da6870e190）
+//  - type: 对应 siege.taskProgress 的 key（ClubWarTaskType）
+//  - completeValue: 达标所需进度
+//  - team: 任务链分组，同组前序任务未领取时后续任务不展示
+//  - ifAbandon: 1 表示已废弃，客户端不展示也不可领取
+export const CAMP_TASK_CONF = [
+  { id: 1, type: 4, completeValue: 3, team: 1, ifAbandon: 0 },
+  { id: 2, type: 1, completeValue: 1, team: 2, ifAbandon: 1 },
+  { id: 3, type: 2, completeValue: 1, team: 2, ifAbandon: 1 },
+  { id: 4, type: 3, completeValue: 1, team: 2, ifAbandon: 1 },
+  { id: 5, type: 5, completeValue: 1, team: 3, ifAbandon: 0 },
+  { id: 6, type: 6, completeValue: 1, team: 3, ifAbandon: 0 },
+  { id: 7, type: 7, completeValue: 1, team: 3, ifAbandon: 0 },
+  { id: 8, type: 8, completeValue: 1, team: 4, ifAbandon: 0 },
+  { id: 9, type: 9, completeValue: 1, team: 4, ifAbandon: 0 },
+  { id: 10, type: 10, completeValue: 1, team: 4, ifAbandon: 0 },
+  { id: 11, type: 11, completeValue: 1, team: 5, ifAbandon: 0 },
+  { id: 12, type: 12, completeValue: 1, team: 5, ifAbandon: 0 },
+  { id: 13, type: 13, completeValue: 1, team: 5, ifAbandon: 0 },
+];
+
 // 默认助手设置
 export const defaultHelperSettings = {
   boxType: 2001,
