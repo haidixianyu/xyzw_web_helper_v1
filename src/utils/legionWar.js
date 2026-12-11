@@ -2925,17 +2925,6 @@ export const typeBg = (type)=>{
   }
 }
 
-export const formatPower = (power) => {
-  if (!power) return '0'
-  if (power >= 100000000) {
-    return (power / 100000000).toFixed(2) + '亿'
-  }
-  if (power >= 10000) {
-    return (power / 10000).toFixed(2) + '万'
-  }
-  return power.toString()
-}
-
 /**
  * 官方建筑类型定义（对齐游戏客户端 types-tiled: BuildingType）
  */
