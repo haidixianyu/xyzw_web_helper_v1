@@ -42,11 +42,12 @@ const GAP_PROBE_OFFSETS = [1, 2, 4, 8, 16, 32, 64, 128];
 // 跳探成功后向下回扫的最大档数（补领跳探时越过的可领档位）
 const GAP_SWEEP_MAX = 8;
 
-// 历史最大已领档位落盘键（localStorage，值为 {actId, id}；兼容旧版纯数字格式）
-// 档位ID跨期递增，全局存一份即可；actId 用于判断落盘是否属于当前期——
-// 期内可领档位连续（阈值随档位ID递增），被拒即"未达标"无需跳探，
-// 只有跨期（actId 不同）才可能存在档位空洞需要跳探
-const CUMULATIVE_LAST_KEY = "xyzw_fengyi_cumulative_last_v1";
+// 历史最大已领档位落盘键前缀（localStorage，完整键为 前缀:tokenId，值为 {actId, id}）
+// 已领状态是账号维度的：多账号共用同一浏览器，全局单份记录会把 A 账号的已领进度
+// 套到 B 账号上，导致 B 的起点被推到可领区间之上而全部漏领（2026-12-13 日志核实）。
+// actId 用于判断落盘是否属于当前期——期内可领档位连续（阈值随档位ID递增），
+// 有本期已领记录时被拒即"未达标"无需跳探；只有无本期记录（跨期/新账号）才需要跳探
+const CUMULATIVE_LAST_KEY_PREFIX = "xyzw_fengyi_cumulative_last_v2";
 
 // 「一键完成」单账号每日抽奖上限（按北京时间日期统计，只统计一键完成发出的抽数）
 const LOTTERY_DAILY_LIMIT = 10;
@@ -439,10 +440,12 @@ export function createTasksFengyiJiangdong(deps) {
   // 注意：领取响应里的 cumulativeClaimedMap 只包含当次领取的那一个 id，必须自行合并
   const claimedCumulativeCache = new Map();
 
-  /** 读取落盘的历史最大已领档位（兼容旧版纯数字格式，actId 未知时为 0） */
-  const readLastCumulative = () => {
+  /** 读取该账号落盘的历史最大已领档位（兼容旧版纯数字格式，actId 未知时为 0） */
+  const readLastCumulative = (tokenId) => {
     try {
-      const raw = localStorage.getItem(CUMULATIVE_LAST_KEY);
+      const raw = localStorage.getItem(
+        `${CUMULATIVE_LAST_KEY_PREFIX}:${tokenId}`,
+      );
       if (raw) {
         try {
           const obj = JSON.parse(raw);
@@ -461,12 +464,12 @@ export function createTasksFengyiJiangdong(deps) {
     return { actId: 0, id: 0 };
   };
 
-  /** 落盘历史最大已领档位及所属期号（只增不减） */
-  const saveLastCumulative = (actId, id) => {
-    if (readLastCumulative().id >= id) return;
+  /** 落盘该账号历史最大已领档位及所属期号（只增不减） */
+  const saveLastCumulative = (tokenId, actId, id) => {
+    if (readLastCumulative(tokenId).id >= id) return;
     try {
       localStorage.setItem(
-        CUMULATIVE_LAST_KEY,
+        `${CUMULATIVE_LAST_KEY_PREFIX}:${tokenId}`,
         JSON.stringify({ actId, id }),
       );
     } catch {
@@ -506,9 +509,12 @@ export function createTasksFengyiJiangdong(deps) {
    *    甚至完全不返回该字段；
    *  - activity_claimlotterycumulativeresp.lotteryInfo.cumulativeClaimedMap 只含当次领取的那一档，需合并。
    * 档位ID跨期连续递增（上期 68 起、本期 135 起），起点取「本次流程已领最大值、
-   * 落盘历史最大值」的更大者 +1，都没有时回退 CUMULATIVE_START_ID。
-   * 同时判断落盘记录是否属于当前期（samePeriod）：期内可领档位连续（阈值随档位ID
-   * 递增），起点被拒即"未达标"，无需跳探；仅跨期空洞才需要 runCumulativeClaim 跳探。
+   * 本账号落盘历史最大值」的更大者 +1，都没有时回退 CUMULATIVE_START_ID。
+   * 同时判断落盘记录是否属于当前期（samePeriod）：
+   *  - getlotteryinfo 返回过已领集合，或落盘期号与当前期一致 → 本期确有已领记录，
+   *    期内可领档位连续，起点被拒即"未达标"，无需跳探；
+   *  - 无任何本期已领记录（新账号/跨期/getlotteryinfo 不返回已领集合，2026-12-13
+   *    日志核实：未领过时该字段完全缺失）→ 起点不可信，置 samePeriod=false 启用跳探。
    */
   const resolveCumulativeStart = async (tokenId, tokenName, actId) => {
     let queryFailed = "";
@@ -533,17 +539,18 @@ export function createTasksFengyiJiangdong(deps) {
 
     const known = claimedCumulativeCache.get(tokenId);
     const ids = known ? [...known].sort((a, b) => a - b) : [];
-    const { actId: persistedActId, id: persistedId } = readLastCumulative();
-    // 起点取「本次流程已领最大值、落盘历史最大值」的更大者 +1；都没有时回退本期起始档
+    const { actId: persistedActId, id: persistedId } = readLastCumulative(tokenId);
+    // 起点取「本次流程已领最大值、本账号落盘历史最大值」的更大者 +1；都没有时回退本期起始档
     const baseCandidates = [...ids, persistedId].filter((n) => n > 0);
     const startId =
       baseCandidates.length > 0
         ? Math.max(...baseCandidates) + 1
         : CUMULATIVE_START_ID;
-    // 落盘记录是否确定属于当前期：
+    // 是否确有"本期已领"证据（决定被拒后是停止还是跳探）：
     //  - getlotteryinfo 返回过已领集合 → 服务端本期数据，期内连续；
-    //  - 落盘期号与当前期号一致；
+    //  - 本账号落盘期号与当前期号一致；
     //  - 旧版纯数字落盘（期号未知）但档位 ≥ 本期起始档 → 视为本期记录。
+    // 无任何证据时（新账号/跨期/字段缺失）视为无已领，起点不可信，启用跳探。
     const samePeriod =
       ids.length > 0 ||
       persistedActId === actId ||
@@ -552,14 +559,14 @@ export function createTasksFengyiJiangdong(deps) {
     if (baseCandidates.length === 0) {
       source = `无任何已领记录，从本期起始档${queryFailed ? `（${queryFailed}）` : ""}`;
     } else if (ids.length === 0) {
-      source = `历史落盘（上次已领 ${persistedId}，期号 ${persistedActId || "未知"}）`;
+      source = `本账号历史落盘（上次已领 ${persistedId}，期号 ${persistedActId || "未知"}）`;
     } else if (queryFailed) {
       source = `本次流程合并（getlotteryinfo: ${queryFailed}）`;
     } else {
       source = "getlotteryinfo + 本次流程合并";
     }
     log(
-      `${tokenName} 档位推导: 起点 ${startId}（来源 ${source}，本次已领 ${ids.join(",") || "无"}，落盘上次 ${persistedId || "无"}，lotteryNum=${lotteryNum ?? "?"}；接口无档位列表，逐档向上领取，最多领 ${CUMULATIVE_CLAIM_LIMIT} 档${samePeriod ? "，同期被拒即未达标" : "，跨期被拒时自动跳探"}）`,
+      `${tokenName} 档位推导: 起点 ${startId}（来源 ${source}，本次已领 ${ids.join(",") || "无"}，落盘上次 ${persistedId || "无"}，lotteryNum=${lotteryNum ?? "?"}；接口无档位列表，逐档向上领取，最多领 ${CUMULATIVE_CLAIM_LIMIT} 档${samePeriod ? "，同期被拒即未达标" : "，被拒时自动跳探"}）`,
       baseCandidates.length > 0 ? "info" : "warning",
     );
     return { startId, samePeriod };
@@ -567,10 +574,10 @@ export function createTasksFengyiJiangdong(deps) {
 
   /**
    * 从推导起点逐档向上领取：成功一档就继续下一档。
-   * 期内可领档位连续（阈值随档位ID递增），被拒即"未达标"，直接停止；
-   * 仅当起点不属于当前期（samePeriod=false，常见于跨期空洞、落盘值落后）且本次
-   * 尚无成功领取时，按 GAP_PROBE_OFFSETS 指数偏移向上跳探，找到可领档位后
-   * 继续逐档领取，并在收尾时向下回扫，补领被跳过的可领档位。
+   * 期内可领档位连续（阈值随档位ID递增），确有本期已领记录时被拒即"未达标"，直接停止；
+   * 当起点无本期已领证据（samePeriod=false：新账号、跨期空洞、getlotteryinfo 缺失
+   * 已领字段）且本次尚无成功领取时，按 GAP_PROBE_OFFSETS 指数偏移向上跳探，找到可领
+   * 档位后继续逐档领取，并在收尾时向下回扫，补领被跳过的可领档位。
    * 最多领取 CUMULATIVE_CLAIM_LIMIT 档，避免异常情况下无限请求。
    */
   const runCumulativeClaim = async (tokenId, tokenName, actId) => {
@@ -616,7 +623,7 @@ export function createTasksFengyiJiangdong(deps) {
         );
         claimed++;
         if (firstClaimedId === 0) firstClaimedId = cursor;
-        saveLastCumulative(actId, cursor);
+        saveLastCumulative(tokenId, actId, cursor);
         cursor++;
       } catch (error) {
         const msg = error?.message || "未知错误";
@@ -673,7 +680,7 @@ export function createTasksFengyiJiangdong(deps) {
             "success",
           );
           claimed++;
-          saveLastCumulative(actId, sweepId);
+          saveLastCumulative(tokenId, actId, sweepId);
           sweepId--;
           swept++;
           await delay(commandDelay);
