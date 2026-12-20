@@ -926,6 +926,21 @@
                 >
                   一键打BOSS
                 </n-button>
+                <!-- 一键下将/上将: 记录原阵容(将/玩具/功法/宠物) → 只留关银屏; 上将按记录恢复 -->
+                <n-button
+                  size="small"
+                  @click="batchLineupDown"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  一键下将
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="batchLineupUp"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  一键上将
+                </n-button>
                 <!-- 重置罐子
                 <n-button
                   size="small"
@@ -4317,6 +4332,7 @@ import {
   createTasksCelebrate,
   createTasksFengyiJiangdong,
   createTasksPkRoom,
+  createTasksLineupDownUp,
 } from "@/utils/batch";
 import {
   blackMarketItemCatalog,
@@ -8543,7 +8559,7 @@ const findTokenByShortId = (shortId) => {
 
 /**
  * 导出分组为JSON文件
- * 格式: [{ groupName, tokenIds: [短ID, ...] }]
+ * 格式: [{ groupName, color, tokenIds: [短ID, ...] }]（color 可选，兼容旧格式）
  */
 const exportGroups = () => {
   if (tokenGroups.value.length === 0) {
@@ -8552,6 +8568,7 @@ const exportGroups = () => {
   }
   const data = tokenGroups.value.map((g) => ({
     groupName: g.name,
+    color: g.color || "#2080f0",
     tokenIds: g.tokenIds.map((tid) => {
       const token = gameTokens.value.find((t) => t.id === tid);
       return token ? extractShortId(token.name) : tid;
@@ -8593,7 +8610,15 @@ const importGroups = () => {
         // 查找或创建分组
         let group = tokenGroups.value.find((g) => g.name === item.groupName);
         if (!group) {
-          group = tokenStore.createTokenGroup(item.groupName, "#2080f0");
+          group = tokenStore.createTokenGroup(
+            item.groupName,
+            typeof item.color === "string" && item.color ? item.color : "#2080f0",
+          );
+        } else if (typeof item.color === "string" && item.color) {
+          // 已有分组且文件带颜色：同步颜色
+          if (group.color !== item.color) {
+            tokenStore.updateTokenGroup(group.id, { color: item.color });
+          }
         }
         // 根据短ID匹配token
         for (const shortId of item.tokenIds) {
@@ -10263,6 +10288,10 @@ const monthlyStoreTooltip = [
 
 const tasksLegacy = createTasksLegacy(createTaskDeps());
 const { batchLegacyClaim, batchLegacyGiftSendEnhanced } = tasksLegacy;
+
+// 一键下将/一键上将 (按账号记录原阵容, 2026-12-20 新增)
+const tasksLineupDownUp = createTasksLineupDownUp(createTaskDeps());
+const { batchLineupDown, batchLineupUp } = tasksLineupDownUp;
 
 const tasksFootball = createTasksFootball(createTaskDeps());
 const { batchFootballBet } = tasksFootball;

@@ -153,6 +153,9 @@
       try {
         if (proto.__sbPatched__) return;
         proto.__sbPatched__ = true;
+        // 广播给同族脚本(如 ws-capture): 该原型即游戏 WebSocketClient, 对方可直接复用补丁
+        try { window.__xyzwWsClientProto = proto; } catch (_) {}
+        try { window.dispatchEvent(new CustomEvent('xyzw-ws-proto-found', { detail: proto })); } catch (_) {}
 
         var origSend = proto.send;
         proto.send = function (e) {

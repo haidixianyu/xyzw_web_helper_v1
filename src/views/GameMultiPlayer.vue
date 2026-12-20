@@ -19,6 +19,13 @@
       </span>
       <div class="toolbar-add">
         <n-select
+          v-model:value="pickerSort"
+          :options="sortOptions"
+          size="small"
+          style="width: 104px"
+        />
+        <n-checkbox v-model:checked="pickerGrouped">按分组</n-checkbox>
+        <n-select
           v-model:value="selectedNewAccountId"
           :options="availableAccountOptions"
           placeholder="选择账号"
@@ -73,8 +80,14 @@
       </n-popover>
     </header>
 
-    <main
-      v-if="frames.length"
+    <main v-if="!framesReady" class="empty-state">
+      <div class="empty-card">
+        <h1>正在恢复游戏窗口…</h1>
+        <p>正在校验各窗口的登录数据（BIN），稍候片刻。</p>
+      </div>
+    </main>
+
+    <main v-else-if="frames.length"
       ref="gameStrip"
       class="game-strip"
       @wheel="handleStripWheel"
@@ -211,6 +224,7 @@ import {
   onUnmounted,
   reactive,
   ref,
+  watch,
 } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import { useTokenStore } from "@/stores/tokenStore";
@@ -219,15 +233,16 @@ import {
   appendMultiGameSession,
   buildMultiGameFrameSrc,
   closeMultiGameSession,
+  convertBinToLx,
   moveMultiGameSession,
-  readActiveMultiGameLaunch,
+  readActiveMultiGameLaunchWithFallback,
   resolveMultiGameFrameMessage,
 } from "@/utils/gameLauncher";
 
 const router = useRouter();
 const route = useRoute();
 const tokenStore = useTokenStore();
-const { getArrayBuffer } = useIndexedDB();
+const { getArrayBuffer, getAllKeys, isReady: binDbReady } = useIndexedDB();
 const FRAME_LOAD_TIMEOUT_MS = 45_000;
 const launch = ref(readLaunchSafely());
 const gameStrip = ref(null);
@@ -265,6 +280,108 @@ const frameStates = reactive(
 );
 const selectedNewAccountId = ref(null);
 const isAddingWindow = ref(false);
+
+// ---- 上号器下拉：数据源为 IndexedDB 中所有 BIN ----
+// 读取 IndexedDB 全部 BIN 键（而非仅 gameTokens 清单），BIN 存在即可上号；
+// token 记录缺失时用 BIN 键作为账号名兜底
+const binKeys = ref([]);
+
+// 排序方式与是否按分组显示（持久化到 localStorage，刷新后保留）
+const PICKER_SORT_KEY = "multi-game_picker_sort_v1";
+const PICKER_GROUPED_KEY = "multi-game_picker_grouped_v1";
+const pickerSort = ref(localStorage.getItem(PICKER_SORT_KEY) || "name");
+const pickerGrouped = ref(localStorage.getItem(PICKER_GROUPED_KEY) === "1");
+watch(pickerSort, (value) => {
+  try {
+    localStorage.setItem(PICKER_SORT_KEY, value);
+  } catch {
+    /* 写入失败仅影响记忆排序 */
+  }
+});
+watch(pickerGrouped, (value) => {
+  try {
+    localStorage.setItem(PICKER_GROUPED_KEY, value ? "1" : "0");
+  } catch {
+    /* 写入失败仅影响记忆开关 */
+  }
+});
+
+const sortOptions = [
+  { label: "按名称", value: "name" },
+  { label: "按区服", value: "server" },
+  { label: "默认顺序", value: "default" },
+];
+
+const zhCompare = (a, b) => String(a).localeCompare(String(b), "zh-Hans-CN");
+
+function firstGroupName(tokenId) {
+  const group = tokenStore.tokenGroups.find((item) =>
+    item.tokenIds?.includes(tokenId),
+  );
+  return group?.name || "";
+}
+
+const availableAccountOptions = computed(() => {
+  const openTokenIds = new Set(
+    (launch.value?.sessions || []).map((session) => session.tokenId),
+  );
+  // BIN 键 -> token 记录映射（兼容旧数据以 token.name 作为 IndexedDB 键）
+  const tokenByKey = new Map();
+  for (const token of tokenStore.gameTokens) {
+    tokenByKey.set(token.id, token);
+    if (token.name) tokenByKey.set(token.name, token);
+  }
+
+  const seen = new Set();
+  const entries = binKeys.value
+    .map((binKey) => {
+      const token = tokenByKey.get(binKey);
+      const tokenId = token?.id || binKey;
+      return {
+        tokenId,
+        name: token?.name || binKey,
+        server: token?.server || "",
+        group: token ? firstGroupName(token.id) : "未分组",
+      };
+    })
+    .filter((entry) => {
+      // 同一账号存在 id 键与旧 name 键两份 BIN 时去重
+      if (seen.has(entry.tokenId)) return false;
+      seen.add(entry.tokenId);
+      return true;
+    })
+    .filter((entry) => !openTokenIds.has(entry.tokenId));
+
+  const sorted = [...entries].sort((a, b) => {
+    if (pickerSort.value === "server") {
+      return zhCompare(a.server, b.server) || zhCompare(a.name, b.name);
+    }
+    if (pickerSort.value === "name") {
+      return zhCompare(a.name, b.name) || zhCompare(a.server, b.server);
+    }
+    return 0; // 默认顺序：保持 IndexedDB 键序
+  });
+
+  const toOption = (entry) => ({
+    label: entry.server ? `${entry.name}（${entry.server}）` : entry.name,
+    value: entry.tokenId,
+  });
+  if (!pickerGrouped.value) return sorted.map(toOption);
+
+  // 按分组聚合：组名排序后作为 n-select 的 group 节点
+  const grouped = new Map();
+  for (const entry of sorted) {
+    const groupLabel = entry.group || "未分组";
+    if (!grouped.has(groupLabel)) grouped.set(groupLabel, []);
+    grouped.get(groupLabel).push(toOption(entry));
+  }
+  return [...grouped.keys()].sort(zhCompare).map((groupLabel) => ({
+    type: "group",
+    label: groupLabel,
+    key: groupLabel,
+    children: grouped.get(groupLabel),
+  }));
+});
 const collapsedFrames = reactive({});
 const PAGE_ZOOM_MIN = 0.4;
 const PAGE_ZOOM_MAX = 1.5;
@@ -291,19 +408,6 @@ const skippedSummary = computed(() => {
   return `已跳过 ${failures.length} 个账号：${preview}${
     failures.length > 2 ? "…" : ""
   }`;
-});
-const availableAccountOptions = computed(() => {
-  const openTokenIds = new Set(
-    (launch.value?.sessions || []).map((session) => session.tokenId),
-  );
-  return tokenStore.gameTokens
-    .filter((token) => !openTokenIds.has(token.id))
-    .map((token) => ({
-      label: token.server
-        ? `${token.name || token.id}（${token.server}）`
-        : token.name || token.id,
-      value: token.id,
-    }));
 });
 
 function failureReason(reason) {
@@ -332,7 +436,12 @@ function handlePageWheelCapture(event) {
 
 function readLaunchSafely() {
   try {
-    return readActiveMultiGameLaunch(window.sessionStorage);
+    // sessionStorage 缺失（iOS Safari 崩溃恢复/新标签直接打开 /game）时，
+    // 从 localStorage 镜像恢复启动清单，保证刷新后窗口可以重建
+    return readActiveMultiGameLaunchWithFallback(
+      window.sessionStorage,
+      window.localStorage,
+    );
   } catch {
     return null;
   }
@@ -470,6 +579,7 @@ async function moveFrame(scopeId, direction, event) {
     const updatedLaunch = moveMultiGameSession({
       scopeId,
       direction,
+      localStorage: window.localStorage,
       sessionStorage: window.sessionStorage,
     });
     if (!updatedLaunch) return;
@@ -540,11 +650,12 @@ function addWindowFailureMessage(reason, token) {
 async function addWindowForSelectedAccount() {
   const tokenId = selectedNewAccountId.value;
   if (!tokenId || isAddingWindow.value) return;
-  const token = tokenStore.gameTokens.find((item) => item.id === tokenId);
-  if (!token) {
-    selectedNewAccountId.value = null;
-    return;
-  }
+  // 无 token 记录、仅 IndexedDB 有 BIN 的账号用伪 token 兜底（id 即 BIN 键）
+  const token = tokenStore.gameTokens.find((item) => item.id === tokenId) || {
+    id: tokenId,
+    name: tokenId,
+    server: "",
+  };
   isAddingWindow.value = true;
   try {
     const result = await appendMultiGameSession({
@@ -615,7 +726,93 @@ function goToTokens() {
 }
 
 onBeforeMount(() => window.addEventListener("message", handleMessage));
-onMounted(() => frames.value.forEach((frame) => armFrameTimeout(frame.scopeId)));
+onMounted(async () => {
+  // useIndexedDB 的 openDB 初始化是异步的, 未就绪时读取一律返回空,
+  // 必须等 isReady 后再做任何 IndexedDB 读取（最长等 10s, 超时放行不阻塞页面）
+  for (let i = 0; i < 100 && !binDbReady.value; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  // 先补齐每个窗口的 scope BIN 种子数据（iOS 崩溃后 localStorage 可能被驱逐），
+  // 再渲染 iframe —— bridge 缺种子会直接 fatal
+  await ensureSessionBinSeeds(launch.value?.sessions || []);
+  framesReady.value = true;
+  frames.value.forEach((frame) => armFrameTimeout(frame.scopeId));
+  // 拉取 IndexedDB 全部 BIN 键，作为上号器下拉的数据源
+  try {
+    binKeys.value = await getAllKeys();
+  } catch {
+    binKeys.value = [];
+  }
+});
+
+// ---- 窗口 BIN 种子恢复（与单开 GamePlayer 的 ensureBinData 同一逻辑） ----
+// 每个窗口的登录数据存放在宿主 localStorage 的 multi-game:<scopeId>:* 下；
+// iOS Safari 崩溃后这些 hex 大字符串可能丢失，bridge 校验不过会把窗口判为 fatal。
+// 缺失时从 IndexedDB（优先 token.id 键、兜底 token.name 键）重建，保证刷新自恢复。
+const framesReady = ref(false);
+
+async function ensureSessionBinSeeds(sessions) {
+  for (const session of sessions) {
+    const prefix = `multi-game:${session.scopeId}:`;
+    let missing = false;
+    try {
+      const binKey = `${prefix}bin_data_${session.tokenId}`;
+      const currentKey = `${prefix}current_bin_id`;
+      if (localStorage.getItem(binKey) && localStorage.getItem(currentKey)) {
+        continue;
+      }
+      missing = true;
+    } catch {
+      continue;
+    }
+    if (!missing) continue;
+
+    let buffer = null;
+    try {
+      buffer = await getArrayBuffer(session.tokenId);
+      if (!buffer) {
+        const token = tokenStore.gameTokens.find(
+          (item) => item.id === session.tokenId,
+        );
+        if (token?.name) buffer = await getArrayBuffer(token.name);
+      }
+    } catch {
+      buffer = null;
+    }
+    if (!buffer) continue;
+
+    try {
+      const hex = Array.from(convertBinToLx(buffer), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+      localStorage.setItem(`${prefix}bin_data_${session.tokenId}`, hex);
+      localStorage.setItem(`${prefix}current_bin_id`, session.tokenId);
+      // 补齐 bin_file_list（游戏内上号器面板按它展示账号；缺失时按现有条目重建）
+      const listKey = `${prefix}bin_file_list`;
+      let binList = [];
+      try {
+        binList = JSON.parse(localStorage.getItem(listKey) || "[]");
+      } catch {
+        binList = [];
+      }
+      if (!binList.some((item) => item.id === session.tokenId)) {
+        const token = tokenStore.gameTokens.find(
+          (item) => item.id === session.tokenId,
+        );
+        binList.push({
+          id: session.tokenId,
+          name: token?.name || session.name || "Token",
+          byteLength: buffer.byteLength,
+          size: `${(buffer.byteLength / 1024).toFixed(1)} KB`,
+          order: 0,
+        });
+        localStorage.setItem(listKey, JSON.stringify(binList));
+      }
+    } catch {
+      // 配额不足重建失败：窗口保持 fatal，用户可手动重开
+    }
+  }
+}
 onUnmounted(() => {
   window.removeEventListener("message", handleMessage);
   stopStripScrollAnimation();

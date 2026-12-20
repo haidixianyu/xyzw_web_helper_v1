@@ -364,6 +364,7 @@ export function registerDefaultCommands(reg) {
     .register("artifact_unload")
     .register("artifact_upgradestar", { heroId: -1, itemId: 0 })
     .register("lordweapon_changedefaultweapon")
+    .register("pet_load") // 宠物装配/卸下 {slotUId:{slot,uId}} (2026-12-20 一键下将/上将新增)
     .register("pearl_replaceskill")
     .register("pearl_exchangeskill")
     .register("pearl_unloadskill")
@@ -461,6 +462,7 @@ export function registerDefaultCommands(reg) {
     .register("legacy_getinfo")
     .register("legacy_beginhangup")
     .register("legacy_claimhangup")
+    .register("legacy_load") // 功法装配/卸下 {uId, load} (2026-12-20 一键下将/上将新增)
     // 功法残卷赠送
     .register("legacy_gift_getlist")
     .register("legacy_gift_send", { recipientId: 0, itemId: 0, quantity: 0 })
@@ -1469,6 +1471,8 @@ export class XyzwWebSocketClient {
       bosstower_gethelprankresp: "bosstower_gethelprank",
       // 功法相关响应映射
       legacy_getinforesp: "legacy_getinfo",
+      legacy_loadresp: "legacy_load",
+      pet_loadresp: "pet_load",
       legacy_beginhangupresp: "legacy_beginhangup",
       legacy_claimhangupresp: "legacy_claimhangup",
       legacy_sendgiftresp: "legacy_sendgift",

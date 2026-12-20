@@ -13,70 +13,42 @@
           </div>
         </div>
 
-        <div class="nav-menu">
+        <div class="nav-menu" ref="navMenuEl">
           <router-link
-            to="/admin/dashboard"
+            v-for="item in visibleNavItems"
+            :key="item.to"
+            :to="item.to"
             class="nav-item"
             active-class="active"
           >
             <n-icon>
-              <Home />
+              <component :is="item.icon" />
             </n-icon>
-            <span>首页</span>
+            <span>{{ item.label }}</span>
           </router-link>
-          <router-link
-            to="/admin/game-features"
-            class="nav-item"
-            active-class="active"
+          <n-dropdown
+            v-if="overflowNavItems.length"
+            :options="navDropdownOptions"
+            trigger="click"
+            @select="handleNavSelect"
           >
+            <div class="nav-item nav-more" :class="{ active: overflowActive }">
+              <n-icon>
+                <ChevronDown />
+              </n-icon>
+              <span>更多</span>
+            </div>
+          </n-dropdown>
+        </div>
+
+        <!-- 隐藏测量容器: 用同样式节点量出每项宽度, 供溢出计算 -->
+        <div class="nav-measure" ref="measureEl" aria-hidden="true">
+          <div v-for="item in navItems" :key="'m-' + item.to" class="nav-item">
             <n-icon>
-              <Cube />
+              <component :is="item.icon" />
             </n-icon>
-            <span>游戏功能</span>
-          </router-link>
-          <router-link to="/tokens" class="nav-item" active-class="active">
-            <n-icon>
-              <PersonCircle />
-            </n-icon>
-            <span>Token管理</span>
-          </router-link>
-          <router-link
-            to="/admin/batch-daily-tasks"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <Layers />
-            </n-icon>
-            <span>批量日常</span>
-          </router-link>
-          <router-link
-            to="/admin/batch-battle"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <GameController />
-            </n-icon>
-            <span>批量战斗</span>
-          </router-link>
-          <router-link
-            to="/admin/PushingLevels"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <ArrowUpCircle />
-            </n-icon>
-            <span>主线推关</span>
-          </router-link>
-          <router-link
-            to="/admin/legion-war" class="nav-item" active-class="active" >
-            <n-icon>
-              <LockOpen />
-            </n-icon>
-            <span>盐场监控</span>
-          </router-link>
+            <span>{{ item.label }}</span>
+          </div>
         </div>
 
         <div class="nav-user">
@@ -214,11 +186,25 @@
           </n-icon>
           <span>主线推关</span>
         </router-link>
-          <router-link to="/admin/legion-war" class="nav-item" active-class="active" >
+        <router-link
+          to="/admin/legion-war"
+          class="drawer-item"
+          @click="isMobileMenuOpen = false"
+        >
+          <n-icon>
+            <LockOpen />
+          </n-icon>
+          <span>盐场监控</span>
+        </router-link>
+          <router-link
+            to="/admin/link-games"
+            class="drawer-item"
+            @click="isMobileMenuOpen = false"
+          >
             <n-icon>
-              <LockOpen />
+              <GameController />
             </n-icon>
-            <span>盐场监控</span>
+            <span>在线游戏（v4）</span>
           </router-link>
         <router-link
           to="/admin/profile"
@@ -261,15 +247,105 @@ import {
   ChevronForward,
 } from "@vicons/ionicons5";
 
-import { useRouter } from 'vue-router'
-import { useMessage } from 'naive-ui'
-import { ref, computed, h } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import { useMessage, NIcon } from 'naive-ui'
+import { ref, computed, h, onMounted, onBeforeUnmount, nextTick } from 'vue'
 
 const tokenStore = useTokenStore();
 const router = useRouter();
 const message = useMessage();
 
 const isMobileMenuOpen = ref(false);
+
+// ==================== 顶部导航溢出收纳 ====================
+// 菜单项按优先级排序; 放不下的项自动收进「更多」下拉, 设置随窗口宽度自适应。
+const navItems = [
+  { to: "/admin/dashboard", label: "首页", icon: Home },
+  { to: "/admin/game-features", label: "游戏功能", icon: Cube },
+  { to: "/tokens", label: "Token管理", icon: PersonCircle },
+  { to: "/admin/batch-daily-tasks", label: "批量日常", icon: Layers },
+  { to: "/admin/batch-battle", label: "批量战斗", icon: GameController },
+  { to: "/admin/PushingLevels", label: "主线推关", icon: ArrowUpCircle },
+  { to: "/admin/legion-war", label: "盐场监控", icon: LockOpen },
+  { to: "/admin/link-games", label: "在线游戏（v4）", icon: GameController },
+];
+
+const navMenuEl = ref(null);
+const measureEl = ref(null);
+const itemWidths = ref([]);
+const visibleCount = ref(navItems.length);
+const MORE_RESERVE = 82; // 「更多」触发器 + 下拉箭头的预留宽度
+const NAV_GAP = 12; // 与 .nav-menu gap(var(--spacing-md)) 保持一致
+
+const visibleNavItems = computed(() => navItems.slice(0, visibleCount.value));
+const overflowNavItems = computed(() => navItems.slice(visibleCount.value));
+
+const route = useRoute();
+const overflowActive = computed(() =>
+  overflowNavItems.value.some((item) => item.to === route.path),
+);
+
+const navDropdownOptions = computed(() =>
+  overflowNavItems.value.map((item) => ({
+    key: item.to,
+    label: item.label,
+    icon: () => h(NIcon, null, { default: () => h(item.icon) }),
+  })),
+);
+
+const handleNavSelect = (key) => {
+  router.push(key);
+};
+
+// 从隐藏测量容器量出每项宽度
+const measureNavItems = () => {
+  const el = measureEl.value;
+  if (!el) return;
+  const nodes = el.querySelectorAll(".nav-item");
+  if (nodes.length !== navItems.length) return;
+  itemWidths.value = Array.from(nodes).map((n) =>
+    n.getBoundingClientRect().width,
+  );
+  computeVisibleCount();
+};
+
+// 前缀和计算最多能放下的项数; 有溢出时给「更多」预留位置
+const computeVisibleCount = () => {
+  const menu = navMenuEl.value;
+  const widths = itemWidths.value;
+  if (!menu || widths.length !== navItems.length) return;
+  const cs = getComputedStyle(menu);
+  const avail =
+    menu.clientWidth -
+    (parseFloat(cs.paddingLeft) || 0) -
+    (parseFloat(cs.paddingRight) || 0);
+  let used = 0;
+  let count = 0;
+  for (let i = 0; i < widths.length; i++) {
+    const need =
+      used + widths[i] + (i < widths.length - 1 ? MORE_RESERVE : 0);
+    if (need > avail) break;
+    used += widths[i] + NAV_GAP;
+    count++;
+  }
+  visibleCount.value = Math.max(1, count);
+};
+
+let navResizeObserver = null;
+onMounted(() => {
+  window.addEventListener("resize", computeVisibleCount);
+  if (typeof ResizeObserver === "function" && navMenuEl.value) {
+    navResizeObserver = new ResizeObserver(computeVisibleCount);
+    navResizeObserver.observe(navMenuEl.value);
+  }
+  // 初始量宽: 等 DOM 稳定 + 字体/emoji 加载后再校准一次
+  nextTick(() => measureNavItems());
+  setTimeout(measureNavItems, 600);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", computeVisibleCount);
+  if (navResizeObserver) navResizeObserver.disconnect();
+});
 
 // 格式化战斗力
 const formatPower = (power) => {
@@ -451,9 +527,11 @@ const handleUserAction = async (key) => {
   display: flex;
   gap: var(--spacing-md);
   flex: 1;
+  min-width: 0;
 }
 
 .nav-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
@@ -587,11 +665,34 @@ const handleUserAction = async (key) => {
   cursor: not-allowed; /* 鼠标样式：禁止 */
   pointer-events: none; /* 可选：直接禁用所有鼠标事件（比阻止click更彻底） */
 }
+
+/* 「更多」下拉触发器 */
+.nav-more {
+  cursor: pointer;
+}
+
+/* 隐藏测量容器: 与真实导航同样式, 仅用于量宽 */
+.nav-measure {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
 </style>
 
 <style>
 /* 账号下拉菜单：账号过多时支持滚动 */
 .n-dropdown-menu {
   max-height: 400px;
+}
+
+/* v4 在线游戏沉浸模式: 隐藏顶部导航(由 GameWorkspace 通过 body class 控制) */
+body.link-games-immersive .dashboard-nav {
+  display: none;
 }
 </style>

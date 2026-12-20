@@ -3,6 +3,51 @@ import vue from "@vitejs/plugin-vue";
 import path from "path";
   import fs from "fs";
 import { fileURLToPath } from "url";
+import { Buffer } from "node:buffer";
+import { Readable } from "node:stream";
+import { handleGameResource } from "./worker.js";
+
+const linkGameResources = (server) => {
+  server.middlewares.use("/api/link-games", async (req, res) => {
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    try {
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 65536) {
+          res.statusCode = 413;
+          res.end("Request too large");
+          return;
+        }
+        chunks.push(chunk);
+      }
+      const request = new Request(
+        `http://localhost/api/link-games${req.url}`,
+        {
+          method: req.method,
+          headers: req.headers,
+          signal: controller.signal,
+          body: ["GET", "HEAD"].includes(req.method)
+            ? undefined
+            : Buffer.concat(chunks),
+        },
+      );
+      const response = await handleGameResource(request);
+      res.statusCode = response.status;
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      if (response.body) {
+        const stream = Readable.fromWeb(response.body);
+        stream.on("error", () => res.destroy());
+        stream.pipe(res);
+      } else res.end();
+    } catch {
+      if (!res.headersSent) res.statusCode = 502;
+      res.end("Game resource request failed");
+    }
+  });
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -94,6 +139,11 @@ export default defineConfig(async () => {
   });
 
   const plugins = [
+    {
+      name: "link-game-resources",
+      configureServer: linkGameResources,
+      configurePreviewServer: linkGameResources,
+    },
     routerPlugin && { ...routerPlugin, enforce: "pre" },
     vue(),
     vueDevToolsPlugin,

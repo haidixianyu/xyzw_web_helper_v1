@@ -2,7 +2,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 import * as autoRoutes from "vue-router/auto-routes";
 import { useTokenStore } from '@/stores/tokenStore'
 
-const generatedRoutes = autoRoutes.routes ?? [];
+const generatedRoutes = (autoRoutes.routes ?? []).filter(
+  (route) => route.path.toLowerCase() !== "/link-games",
+);
 
 const my_routes = [
   {
@@ -91,6 +93,16 @@ const my_routes = [
         meta: {
           title: '盐场监控',
           requiresToken: true
+        }
+      },
+      {
+        path: 'link-games',
+        name: 'LinkGames',
+        component: () => import('@/views/Link-Games.vue'),
+        meta: {
+          title: '在线游戏（v4）',
+          requiresToken: false,
+          linkGames: true
         }
       },
       {

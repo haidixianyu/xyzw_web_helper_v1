@@ -95,7 +95,7 @@
         ];
         // v= 缓存穿透: 与 index.html 保持同一策略 —— 加载器脚本改动后必须重新拉取,
         // 否则客户端仍跑旧逻辑(现象: manifest 返回的还是旧的 0.32.0-android bundleVers)。
-        const CACHE_TAG = "1017y";
+        const CACHE_TAG = "10180a";
         const loadScript = (src) =>
           new Promise((resolve, reject) => {
             const script = document.createElement("script");

@@ -32,3 +32,4 @@ export { createTasksXuanwuBlessing } from './tasksXuanwuBlessing.js';
 export { createTasksCelebrate } from './tasksCelebrate.js';
 export { createTasksFengyiJiangdong } from './tasksFengyiJiangdong.js';
 export { createTasksPkRoom } from './tasksPkRoom.js';
+export { createTasksLineupDownUp } from './tasksLineupDownUp.js';

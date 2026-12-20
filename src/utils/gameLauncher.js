@@ -203,8 +203,45 @@ export function readActiveMultiGameLaunch(storage) {
   }
 }
 
+// 启动清单的镜像落盘：sessionStorage 每标签页独立且易失（iOS Safari 崩溃恢复/
+// 新标签直接输 URL 时为空），导致 /game 刷新后读不到清单只剩空状态；
+// 因此写入时同步镜像一份到 localStorage，读取时 sessionStorage 缺失则回退恢复。
+function writeLaunchMirror(localStorage, serializedLaunch) {
+  if (!localStorage) return; // 兼容未传 localStorage 的旧调用
+  try {
+    localStorage.setItem(MULTI_GAME_ACTIVE_LAUNCH_KEY, serializedLaunch);
+  } catch {
+    // 镜像写失败不影响本次启动（localStorage 配额紧张时可能发生）
+  }
+}
+
+export function readActiveMultiGameLaunchWithFallback(
+  sessionStorage,
+  localStorage,
+) {
+  const fromSession = readActiveMultiGameLaunch(sessionStorage);
+  if (fromSession) return fromSession;
+
+  const fromLocal = readActiveMultiGameLaunch(localStorage);
+  if (!fromLocal) return null;
+  try {
+    // 回填 sessionStorage，让后续 append/move/close 仍走原逻辑
+    sessionStorage.setItem(
+      MULTI_GAME_ACTIVE_LAUNCH_KEY,
+      JSON.stringify(fromLocal),
+    );
+  } catch {
+    // 回填失败不阻塞恢复（frame src 只依赖返回值）
+  }
+  return fromLocal;
+}
+
 export function clearMultiGameLaunch({ localStorage, sessionStorage }) {
-  const previous = readActiveMultiGameLaunch(sessionStorage);
+  let previous = readActiveMultiGameLaunch(sessionStorage);
+  if (!previous) {
+    // sessionStorage 缺失时（崩溃恢复/新标签）仍要清理 localStorage 镜像与残留 scope 数据
+    previous = readActiveMultiGameLaunch(localStorage);
+  }
   if (previous) {
     for (const gameSession of previous.sessions) {
       const prefix = `multi-game:${gameSession.scopeId}:`;
@@ -213,6 +250,7 @@ export function clearMultiGameLaunch({ localStorage, sessionStorage }) {
       }
     }
   }
+  localStorage.removeItem(MULTI_GAME_ACTIVE_LAUNCH_KEY);
   sessionStorage.removeItem(MULTI_GAME_ACTIVE_LAUNCH_KEY);
 }
 
@@ -233,10 +271,9 @@ export function closeMultiGameSession({
       .filter((session) => session.scopeId !== scopeId)
       .map((session, order) => ({ ...session, order })),
   };
-  sessionStorage.setItem(
-    MULTI_GAME_ACTIVE_LAUNCH_KEY,
-    JSON.stringify(updatedLaunch),
-  );
+  const serializedLaunch = JSON.stringify(updatedLaunch);
+  sessionStorage.setItem(MULTI_GAME_ACTIVE_LAUNCH_KEY, serializedLaunch);
+  writeLaunchMirror(localStorage, serializedLaunch);
 
   const prefix = `multi-game:${target.scopeId}:`;
   for (const key of storageKeys(localStorage)) {
@@ -250,7 +287,12 @@ export function closeMultiGameSession({
   return updatedLaunch;
 }
 
-export function moveMultiGameSession({ scopeId, direction, sessionStorage }) {
+export function moveMultiGameSession({
+  scopeId,
+  direction,
+  localStorage,
+  sessionStorage,
+}) {
   const launch = readActiveMultiGameLaunch(sessionStorage);
   if (!launch || (direction !== -1 && direction !== 1)) return null;
 
@@ -275,10 +317,9 @@ export function moveMultiGameSession({ scopeId, direction, sessionStorage }) {
     ...launch,
     sessions: sessions.map((session, order) => ({ ...session, order })),
   };
-  sessionStorage.setItem(
-    MULTI_GAME_ACTIVE_LAUNCH_KEY,
-    JSON.stringify(updatedLaunch),
-  );
+  const serializedLaunch = JSON.stringify(updatedLaunch);
+  sessionStorage.setItem(MULTI_GAME_ACTIVE_LAUNCH_KEY, serializedLaunch);
+  writeLaunchMirror(localStorage, serializedLaunch);
   return updatedLaunch;
 }
 
@@ -360,10 +401,9 @@ export async function appendMultiGameSession({
       attemptedLocalKeys.push(key);
       localStorage.setItem(key, value);
     }
-    sessionStorage.setItem(
-      MULTI_GAME_ACTIVE_LAUNCH_KEY,
-      JSON.stringify(updatedLaunch),
-    );
+    const serializedLaunch = JSON.stringify(updatedLaunch);
+    sessionStorage.setItem(MULTI_GAME_ACTIVE_LAUNCH_KEY, serializedLaunch);
+    writeLaunchMirror(localStorage, serializedLaunch);
   } catch (error) {
     for (const key of attemptedLocalKeys.reverse()) {
       try {
@@ -482,6 +522,7 @@ export async function prepareMultiGameLaunch({
       localStorage.setItem(key, value);
     }
     sessionStorage.setItem(MULTI_GAME_ACTIVE_LAUNCH_KEY, serializedLaunch);
+    writeLaunchMirror(localStorage, serializedLaunch);
   } catch (error) {
     for (const key of attemptedLocalKeys.reverse()) {
       try {

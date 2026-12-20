@@ -84,6 +84,14 @@
             <span>盐场监控</span>
           </router-link>
           <router-link
+            to="/admin/link-games"
+            class="drawer-item"
+            @click="showConsoleDrawer = false"
+          >
+            <n-icon><GameController /></n-icon>
+            <span>在线游戏（v4）</span>
+          </router-link>
+          <router-link
             to="/admin/profile"
             class="drawer-item"
             @click="showConsoleDrawer = false"
@@ -844,9 +852,16 @@
           </div>
           <n-switch v-model:value="simBattleEnabled" />
         </div>
+        <div class="script-setting-row">
+          <div class="script-setting-info">
+            <span class="script-setting-name">🛡 阵容助手（阵）</span>
+            <span class="script-setting-desc">游戏内「阵」悬浮球 / 队伍管理（无限阵容）</span>
+          </div>
+          <n-switch v-model:value="lineupIconEnabled" />
+        </div>
       </div>
       <p class="script-settings-tip">
-        以上设置对所有账号生效；请用本系统打开游戏（V1/V2 均可），改动下次进入游戏时应用。
+        以上设置对所有账号生效；请用本系统打开游戏（V1/V2/V3 均可），改动下次进入游戏时应用。
       </p>
       <template #footer>
         <div class="modal-actions">
@@ -983,6 +998,8 @@ const zoomIconEnabled = makeGlobalIconSwitch("zoom_icon_enabled");
 const peachIconEnabled = makeGlobalIconSwitch("peach_icon_enabled");
 // 模拟推关(public/game/sim-battle-optimized.js)：关闭时脚本 boot 直接返回，不包装 __require / 不挂钩网络
 const simBattleEnabled = makeGlobalIconSwitch("sim_battle_enabled");
+// 阵容助手悬浮球(public/game/lineup-master.js)：关闭时脚本整体不启动、不显示「阵」
+const lineupIconEnabled = makeGlobalIconSwitch("lineup_icon_enabled");
 
 // 分组选择：选中的分组ID列表，用于按分组批量操作
 const selectedGroupIds = ref([]);
@@ -2319,7 +2336,7 @@ const prepareSingleGameLaunch = async (env) => {
   }
   router.push(
     env === "v1"
-      ? "/game"
+      ? { path: "/game", query: { bin: token.id } }
       : { path: "/game", query: { env, bin: token.id } },
   );
 };

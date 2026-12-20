@@ -154,6 +154,9 @@
   }
   function looksLikeWsClientProto(p) {
     try {
+      // lineup-master(__lmPatched__) / sim-battle(__sbPatched__) 已挂钩过的原型可直接认定为
+      // WebSocketClient: 同族脚本特征一致, 复用其结果, 避免本脚本扫描时序问题导致漏挂
+      if (p && (p.__lmPatched__ || p.__sbPatched__)) return true;
       return (
         p &&
         typeof p.send === "function" &&
@@ -311,7 +314,9 @@
               k: "<<",
               cmd: e.cmd,
               code: e.code,
-              data: data === undefined || data === null ? null : brief(data, 8000),
+              // 2026-12-20: 8000→30000, role 全量响应里 heroes/petData/功法字段较长,
+              // 8000 会把功法/宠物数据截掉, 无法定位字段路径
+              data: data === undefined || data === null ? null : brief(data, 30000),
             };
             if (errText) {
               rec.k = "<<!";
@@ -421,6 +426,27 @@
   }
   installRequireTrap();
 
+  // 复用同族脚本(lineup-master/sim-battle-optimized)已捕获的 WebSocketClient 原型:
+  // 它们挂钩成功后会把原型写到 window.__xyzwWsClientProto 并派发 xyzw-ws-proto-found 事件。
+  // 本脚本扫描窗口错过模块加载时机时, 由此兜底, 不再出现 hooked:false。
+  function tryReusePatchedProto() {
+    if (protoPatched) return true;
+    try {
+      var p = window.__xyzwWsClientProto;
+      if (p && (p.__lmPatched__ || p.__sbPatched__)) {
+        patchProto(p);
+        return protoPatched;
+      }
+    } catch (e) {}
+    return false;
+  }
+  window.addEventListener("xyzw-ws-proto-found", function (ev) {
+    try {
+      var p = ev && ev.detail;
+      if (p && !protoPatched) patchProto(p);
+    } catch (e) {}
+  });
+
   // 启动期只收集不扫描。等首个场景真正跑起来(cc.director.getScene() 非空)后, 再分批扫描队列;
   // 队列排空仍未命中时, 才用常见模块名兜底探测(此时启动已完成, 调用 __require 才是安全的)。
   var hookingStarted = false;
@@ -431,6 +457,12 @@
     var ticks = 0;
     var iv = setInterval(function () {
       ticks++;
+      // 优先复用同族脚本已挂钩的原型(面板显示"引擎已连接"时本脚本立即跟上)
+      if (tryReusePatchedProto()) {
+        clearInterval(iv);
+        moduleQueue.length = 0;
+        return;
+      }
       if (drainQueue(200)) {
         clearInterval(iv);
         moduleQueue.length = 0;
@@ -442,9 +474,24 @@
         if (protoPatched) clearInterval(iv);
       }
     }, 150);
-    // 兜底上限: 5 分钟后停止轮询, 避免长驻定时器
+    // 常规扫描窗口 5 分钟; 之后不彻底放弃, 降频为 2s 兜底轮询(复用同族脚本原型 +
+    // 慢速排空队列 + 探测), 直到命中才停 —— 游戏可能把网络模块懒加载到很晚才 require。
     setTimeout(function () {
+      if (protoPatched) return;
       clearInterval(iv);
+      iv = setInterval(function () {
+        if (tryReusePatchedProto()) {
+          clearInterval(iv);
+          return;
+        }
+        if (drainQueue(200)) {
+          clearInterval(iv);
+          moduleQueue.length = 0;
+          return;
+        }
+        probeKnownNames();
+        if (protoPatched) clearInterval(iv);
+      }, 2000);
     }, 300000);
   }
   (function waitFirstScene() {

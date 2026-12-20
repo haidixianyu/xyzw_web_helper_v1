@@ -75,6 +75,257 @@
     localStorage.removeItem("bin_data_" + id);
   }
 
+  // ==================== IndexedDB 直读（helper 全量账号） ====================
+  // 面板与宿主同源, 可直接读 IndexedDB(xyzw 库 tokens store) 的全部 BIN,
+  // 不再局限于 bin_file_list 里"打开过的"账号
+
+  function idbGetBin(key, callback) {
+    try {
+      if (!window.indexedDB) {
+        callback(null);
+        return;
+      }
+      // 不带版本号打开, 按库现有版本打开(避免版本不匹配被阻塞)
+      var openReq = indexedDB.open("xyzw");
+      openReq.onsuccess = function () {
+        var db = openReq.result;
+        try {
+          var req = db
+            .transaction("tokens", "readonly")
+            .objectStore("tokens")
+            .get(key);
+          req.onsuccess = function () {
+            var record = req.result;
+            callback(record && record.data ? new Uint8Array(record.data) : null);
+          };
+          req.onerror = function () {
+            callback(null);
+          };
+        } catch (e) {
+          callback(null);
+        }
+      };
+      openReq.onerror = function () {
+        callback(null);
+      };
+    } catch (e) {
+      callback(null);
+    }
+  }
+
+  function loadIdbBinKeys(callback) {
+    try {
+      if (!window.indexedDB) {
+        callback([]);
+        return;
+      }
+      var openReq = indexedDB.open("xyzw");
+      openReq.onsuccess = function () {
+        var db = openReq.result;
+        try {
+          var keysReq = db
+            .transaction("tokens", "readonly")
+            .objectStore("tokens")
+            .getAllKeys();
+          keysReq.onsuccess = function () {
+            callback(keysReq.result || []);
+          };
+          keysReq.onerror = function () {
+            callback([]);
+          };
+        } catch (e) {
+          callback([]);
+        }
+      };
+      openReq.onerror = function () {
+        callback([]);
+      };
+    } catch (e) {
+      callback([]);
+    }
+  }
+
+  // px → lx 转换（与宿主 gameLauncher.convertBinToLx 一致, 依赖游戏内 lz4 库）
+  function convertToLx(bytes) {
+    if (bytes.length > 4 && bytes[0] === 0x70 && bytes[1] === 0x6c) {
+      return bytes; // 已是 lx
+    }
+    if (bytes.length > 4 && bytes[0] === 0x70 && bytes[1] === 0x78) {
+      try {
+        var decrypted = decryptBin(new Uint8Array(bytes));
+        if (window.lz4 && typeof window.lz4.compress === "function") {
+          var out = new Uint8Array(window.lz4.compress(decrypted));
+          var key = 2 + Math.floor(Math.random() * 248);
+          for (var i = Math.min(out.length, 100); --i >= 0; ) out[i] ^= key;
+          out[0] = 112;
+          out[1] = 108;
+          out[2] =
+            (out[2] & 0b10101010) |
+            (((key >> 7) & 1) << 6) |
+            (((key >> 6) & 1) << 4) |
+            (((key >> 5) & 1) << 2) |
+            ((key >> 4) & 1);
+          out[3] =
+            (out[3] & 0b10101010) |
+            (((key >> 3) & 1) << 6) |
+            (((key >> 2) & 1) << 4) |
+            (((key >> 1) & 1) << 2) |
+            (key & 1);
+          return out;
+        }
+      } catch (e) {}
+      return bytes; // 转换失败存原始 px（decryptBin 也能解）
+    }
+    return bytes;
+  }
+
+  // bin_data_<id> 缺失时从 IndexedDB 补齐（优先 id 键, 兜底 token.name 键）
+  function ensureBinDataForId(id, callback) {
+    if (loadBinData(id)) {
+      callback(true);
+      return;
+    }
+    var tokenMap = readTokenInfo().tokenByKey;
+    var keys = [id];
+    if (tokenMap[id] && tokenMap[id].name && tokenMap[id].name !== id) {
+      keys.push(tokenMap[id].name);
+    }
+    var index = 0;
+    function tryNext() {
+      if (index >= keys.length) {
+        callback(false);
+        return;
+      }
+      idbGetBin(keys[index++], function (bytes) {
+        if (!bytes || !bytes.length) {
+          tryNext();
+          return;
+        }
+        saveBinData(id, convertToLx(bytes));
+        callback(true);
+      });
+    }
+    tryNext();
+  }
+
+  // ==================== 分组 / 排序 / 全量清单 ====================
+
+  var SORT_MODES = [
+    { key: "name", label: "名称" },
+    { key: "server", label: "区服" },
+    { key: "default", label: "默认" },
+  ];
+
+  function loadSortMode() {
+    try {
+      var mode = localStorage.getItem("sh1_sort_mode_v1");
+      if (SORT_MODES.some(function (m) { return m.key === mode; })) return mode;
+    } catch (e) {}
+    return "name";
+  }
+
+  function saveSortMode(mode) {
+    try {
+      localStorage.setItem("sh1_sort_mode_v1", mode);
+    } catch (e) {}
+  }
+
+  function readTokenInfo() {
+    var tokenByKey = {};
+    try {
+      var tokens = JSON.parse(localStorage.getItem("gameTokens") || "[]");
+      if (Array.isArray(tokens)) {
+        tokens.forEach(function (token) {
+          if (!token || !token.id) return;
+          tokenByKey[token.id] = token;
+          if (token.name) tokenByKey[token.name] = token;
+        });
+      }
+    } catch (e) {}
+    var groups = [];
+    try {
+      groups = JSON.parse(localStorage.getItem("tokenGroups") || "[]");
+      if (!Array.isArray(groups)) groups = [];
+    } catch (e) {
+      groups = [];
+    }
+    return { tokenByKey: tokenByKey, groups: groups };
+  }
+
+  function groupOfToken(groups, tokenId) {
+    for (var i = 0; i < groups.length; i++) {
+      if (
+        groups[i] &&
+        groups[i].tokenIds &&
+        groups[i].tokenIds.indexOf(tokenId) !== -1
+      ) {
+        return groups[i].name || "未命名分组";
+      }
+    }
+    return "未分组";
+  }
+
+  function displaySize(item) {
+    if (item.size && String(item.size).indexOf("NaN") === -1) return item.size;
+    if (Number.isFinite(item.byteLength) && item.byteLength > 0) {
+      return formatSize(item.byteLength);
+    }
+    return "—";
+  }
+
+  var idbKeysCache = [];
+
+  // 合并清单：bin_file_list（打开过的）+ IndexedDB 全部 BIN（补齐未记录的），
+  // 补充 token 分组/区服信息，按当前排序模式排序
+  function buildMergedBinList() {
+    var info = readTokenInfo();
+    var list = loadBinFileList();
+    var seen = {};
+    list.forEach(function (item) {
+      if (item) seen[item.id] = true;
+    });
+    idbKeysCache.forEach(function (key) {
+      var token = info.tokenByKey[key];
+      var id = token ? token.id : key;
+      if (seen[id]) return;
+      seen[id] = true;
+      list.push({
+        id: id,
+        name: token ? token.name || key : key,
+        server: token ? token.server || "" : "",
+        group: groupOfToken(info.groups, id),
+        size: "",
+        byteLength: 0,
+        order: list.length,
+        fromIdb: true,
+      });
+    });
+    list.forEach(function (item) {
+      if (item && item.group === undefined) {
+        var token = info.tokenByKey[item.id];
+        item.group = groupOfToken(info.groups, item.id);
+        if (token && !item.server) item.server = token.server || "";
+      }
+    });
+
+    var mode = loadSortMode();
+    list.sort(function (a, b) {
+      if (mode === "server") {
+        var sa = String(a.server || "");
+        var sb = String(b.server || "");
+        if (sa !== sb) return sa.localeCompare(sb, "zh-Hans-CN");
+      } else if (mode === "name") {
+        var na = String(a.name || a.id || "");
+        var nb = String(b.name || b.id || "");
+        if (na !== nb) return na.localeCompare(nb, "zh-Hans-CN");
+      } else {
+        return (a.order || 0) - (b.order || 0);
+      }
+      return 0;
+    });
+    return list;
+  }
+
   // ==================== BON 解码器（内嵌） ====================
 
   var BonDecoder = (function () {
@@ -699,6 +950,10 @@
       }
       .binItem:hover { background:#f5f5f5; }
       .binItem.active { background:#e6f7ff; border-left:3px solid #4a90d9; }
+      .binGroupLabel {
+        padding:4px 10px; background:#eef4fb; color:#4a6785; font-size:11px;
+        font-weight:bold; border-bottom:1px solid #e3e9f0; user-select:none;
+      }
       .binItemName { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .binItemInfo { color:#999; font-size:11px; margin-left:6px; white-space:nowrap; }
       .binItemToggle,.binItemEdit,.binItemDelete {
@@ -741,6 +996,7 @@
       <div class="content">
         <button id="loadBtn">导入 BIN 文件</button>
         <button id="clearBtn">清空 BIN</button>
+        <button id="sortBtn">排序: 名称</button>
         <div id="binStatus">未加载 BIN 文件</div>
         <div id="currentLoginInfo" class="empty">未选择登录BIN</div>
         <div id="binList"></div>
@@ -757,14 +1013,24 @@
     const clearBtn = document.getElementById("clearBtn");
     const refreshBtn = document.getElementById("refreshBtn");
     const minimizeBtn = document.getElementById("minimizeBtn");
+    const sortBtn = document.getElementById("sortBtn");
+
+    // ===== 排序按钮：名称 → 区服 → 默认 循环切换（持久化） =====
+    let sortMode = loadSortMode();
+    const sortLabel = () =>
+      "排序: " + SORT_MODES.find((m) => m.key === sortMode).label;
+    sortBtn.textContent = sortLabel();
+    sortBtn.onclick = function () {
+      const idx = SORT_MODES.findIndex((m) => m.key === sortMode);
+      sortMode = SORT_MODES[(idx + 1) % SORT_MODES.length].key;
+      saveSortMode(sortMode);
+      sortBtn.textContent = sortLabel();
+      refreshList();
+    };
 
     // ===== 渲染列表 =====
     function renderBinList() {
-      const list = loadBinFileList();
-      list.sort(function (a, b) {
-        return (a.order || 0) - (b.order || 0);
-      });
-
+      const list = buildMergedBinList();
       const currentId = getCurrentBinId();
 
       if (list.length === 0) {
@@ -778,16 +1044,28 @@
       binListEl.style.display = "block";
       binListEl.innerHTML = "";
 
+      let lastGroup = null;
       list.forEach(function (item) {
+        // 分组标题行（清单已按排序模式排好, 组名变化即换组）
+        if (item.group && item.group !== lastGroup) {
+          lastGroup = item.group;
+          const groupEl = document.createElement("div");
+          groupEl.className = "binGroupLabel";
+          groupEl.textContent = "▸ " + item.group;
+          binListEl.appendChild(groupEl);
+        }
+
         const isActive = item.id === currentId;
         const el = document.createElement("div");
         el.className = "binItem" + (isActive ? " active" : "");
+        let displayName = item.name || item.id;
+        if (item.server) displayName += "（" + item.server + "）";
         el.innerHTML =
           '<div class="binItemName">' +
-          escapeHtml(item.name) +
+          escapeHtml(displayName) +
           "</div>" +
           '<div class="binItemInfo">' +
-          (item.size || formatSize(item.byteLength || 0)) +
+          displaySize(item) +
           "</div>" +
           '<button class="binItemToggle" data-id="' +
           item.id +
@@ -811,16 +1089,16 @@
           if (newName && newName.trim()) {
             renameBinFile(item.id, newName.trim());
             showToast("✅ 已重命名：" + newName.trim(), "success");
-            renderBinList();
+            refreshList();
           }
         };
         // 删除按钮
         el.querySelector(".binItemDelete").onclick = function (e) {
           e.stopPropagation();
-          if (confirm("确定删除「" + item.name + "」吗？")) {
+          if (confirm("确定删除「" + (item.name || item.id) + "」吗？")) {
             removeBinFile(item.id);
             showToast("✅ 已清除 BIN", "success");
-            renderBinList();
+            refreshList();
           }
         };
 
@@ -837,7 +1115,7 @@
           currentLoginInfoEl.innerHTML =
             '<div class="label">\uD83D\uDCBF 当前登录BIN：</div>' +
             '<div class="binName">' +
-            escapeHtml(current.name) +
+            escapeHtml(current.name || current.id) +
             "</div>";
         }
       } else {
@@ -846,30 +1124,39 @@
       }
     }
 
+    // 全量刷新：重读 IndexedDB 键后重渲染（异步合并）
+    function refreshList() {
+      loadIdbBinKeys(function (keys) {
+        idbKeysCache = keys || [];
+        renderBinList();
+      });
+    }
+
     // ===== 选中并注入 =====
     function selectAndInject(id) {
-      const list = loadBinFileList();
-      const item = list.find(function (i) {
-        return i.id === id;
-      });
-      if (!item) return;
-
       localStorage.setItem("current_bin_id", id);
 
-      const data = loadBinData(id);
-      if (!data) {
-        showToast("BIN 数据加载失败", "error");
-        return;
-      }
+      // bin_data 缺失时先从 IndexedDB 补齐（全量清单里未打开过的账号走这里）
+      ensureBinDataForId(id, function (ok) {
+        if (!ok) {
+          showToast("BIN 数据加载失败", "error");
+          return;
+        }
+        const data = loadBinData(id);
+        if (!data) {
+          showToast("BIN 数据加载失败", "error");
+          return;
+        }
 
-      const result = injectLoginData(data, id);
-      renderBinList();
+        const result = injectLoginData(data, id);
+        renderBinList();
 
-      if (result) {
-        setTimeout(function () {
-          triggerRelogin();
-        }, 500);
-      }
+        if (result) {
+          setTimeout(function () {
+            triggerRelogin();
+          }, 500);
+        }
+      });
     }
 
     // ===== 导入 =====
@@ -941,7 +1228,7 @@
               showToast("✅ 已加载：" + file.name, "success");
               binStatusEl.textContent = "✅ 已加载 " + processed + " 个文件";
               binStatusEl.className = "success";
-              renderBinList();
+              refreshList();
 
               // 启动拦截式注入
               installRequireIntercept();
@@ -974,7 +1261,7 @@
       showToast("✅ 已清空", "success");
       binStatusEl.textContent = "未加载 BIN 文件";
       binStatusEl.className = "";
-      renderBinList();
+      refreshList();
     };
 
     // ===== 刷新 =====
@@ -992,13 +1279,12 @@
     setupDrag(panel);
 
     // ===== 初始渲染 =====
-    renderBinList();
+    refreshList();
 
     // 如果已有选中的 BIN，启动自动注入检测
     const savedId = getCurrentBinId();
     if (savedId) {
-      const savedData = loadBinData(savedId);
-      if (savedData) {
+      const bootSaved = function (savedData) {
         binStatusEl.textContent = "✅ 已加载";
         binStatusEl.className = "success";
         window.__binHex = Array.from(savedData)
@@ -1009,6 +1295,17 @@
         window.__saveData = savedData;
         window.__firstAuthDone = false;
         installRequireIntercept();
+      };
+      const savedData = loadBinData(savedId);
+      if (savedData) {
+        bootSaved(savedData);
+      } else {
+        // localStorage 里的 BIN 丢失（iOS 崩溃/驱逐）: 从 IndexedDB 补齐后再注入
+        ensureBinDataForId(savedId, function (ok) {
+          if (!ok) return;
+          const data = loadBinData(savedId);
+          if (data) bootSaved(data);
+        });
       }
     }
   }
