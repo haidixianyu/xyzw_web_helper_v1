@@ -460,13 +460,18 @@
           </div>
 
           <n-space v-if="!isAccountListCollapsed" vertical>
-            <n-checkbox
-              :checked="isAllSelected"
-              :indeterminate="isIndeterminate"
-              @update:checked="handleSelectAll"
-            >
-              全选
-            </n-checkbox>
+            <n-space align="center" :size="16">
+              <n-checkbox
+                :checked="isAllSelected"
+                :indeterminate="isIndeterminate"
+                @update:checked="handleSelectAll"
+              >
+                全选
+              </n-checkbox>
+              <n-checkbox v-model:checked="showOnlySelectedGroupTokens">
+                只看已选分组
+              </n-checkbox>
+            </n-space>
             <n-checkbox-group v-model:value="selectedTokens">
               <n-grid
                 :x-gap="12"
@@ -4459,11 +4464,22 @@ const sortedTokens = computed(() => {
   return result;
 });
 
-// 收起时只显示已选中的账号
+// 收起时只显示已选中的账号；可按已选分组过滤
 const displayedTokens = computed(() => {
-  if (!isAccountListCollapsed.value) return sortedTokens.value;
+  let list = sortedTokens.value;
+  if (
+    showOnlySelectedGroupTokens.value &&
+    selectedGroups.value.length > 0
+  ) {
+    list = list.filter((t) =>
+      tokenStore
+        .getTokenGroups(t.id)
+        .some((g) => selectedGroups.value.includes(g.id)),
+    );
+  }
+  if (!isAccountListCollapsed.value) return list;
   const selectedSet = new Set(selectedTokens.value);
-  return sortedTokens.value.filter((t) => selectedSet.has(t.id));
+  return list.filter((t) => selectedSet.has(t.id));
 });
 
 // 切换排序
@@ -5910,6 +5926,7 @@ const editingGroupId = ref(null);
 const editingGroupName = ref("");
 const editingGroupColor = ref("");
 const taskScheduleSelectedGroupIds = ref([]); // 定时任务中通过分组按钮选中的分组ID列表
+const showOnlySelectedGroupTokens = ref(false); // 仅显示已选择分组的账号
 const groupColors = [
   "#1677ff", // 蓝色
   "#52c41a", // 绿色
@@ -8329,21 +8346,21 @@ watch(
   },
 );
 
-// Selection logic
+// Selection logic（全选/半选基于当前可见账号，配合分组过滤）
 const isAllSelected = computed(
   () =>
-    selectedTokens.value.length === tokens.value.length &&
-    tokens.value.length > 0,
+    selectedTokens.value.length === displayedTokens.value.length &&
+    displayedTokens.value.length > 0,
 );
 const isIndeterminate = computed(
   () =>
     selectedTokens.value.length > 0 &&
-    selectedTokens.value.length < tokens.value.length,
+    selectedTokens.value.length < displayedTokens.value.length,
 );
 
 const handleSelectAll = (checked) => {
   if (checked) {
-    selectedTokens.value = tokens.value.map((t) => t.id);
+    selectedTokens.value = displayedTokens.value.map((t) => t.id);
   } else {
     selectedTokens.value = [];
   }

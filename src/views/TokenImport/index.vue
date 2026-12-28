@@ -17,6 +17,16 @@
               XYZW 控制台
             </n-button>
             <img src="/icons/xiaoyugan.png" alt="XYZW" class="brand-logo" />
+            <!-- 游戏崩溃取证入口: 游戏页(public/game)有异常日志时显示红色叹号 -->
+            <button
+              v-if="crashErrorCount > 0"
+              class="crash-badge"
+              title="游戏页存在异常日志"
+              @click="openCrashLog"
+            >
+              <span class="crash-badge-icon">!</span>
+              <span class="crash-badge-count">{{ crashErrorCount }}</span>
+            </button>
             <!-- 主题切换按钮 -->
             <ThemeToggle />
           </div>
@@ -101,6 +111,44 @@
           </router-link>
         </div>
       </n-drawer>
+
+      <!-- 游戏崩溃日志弹窗 -->
+      <n-modal
+        v-model:show="showCrashModal"
+        preset="card"
+        title="游戏崩溃日志"
+        style="max-width: min(640px, 92vw)"
+      >
+        <div class="crash-log-list">
+          <div v-if="crashEntries.length === 0" class="crash-log-empty">
+            暂无日志
+          </div>
+          <div
+            v-for="(e, i) in crashEntriesDesc"
+            :key="i"
+            class="crash-log-item"
+            :class="{ 'crash-log-item-error': isCrashErrorType(e.type) }"
+          >
+            <div class="crash-log-item-head">
+              <span class="crash-log-type">{{ e.type }}</span>
+              <span class="crash-log-time">{{ formatCrashTime(e.t) }}</span>
+            </div>
+            <div v-if="e.msg" class="crash-log-msg">{{ e.msg }}</div>
+            <div v-if="e.heap" class="crash-log-extra">堆内存: {{ e.heap }}</div>
+            <div v-if="e.extra" class="crash-log-extra">
+              {{ formatCrashExtra(e.extra) }}
+            </div>
+          </div>
+        </div>
+        <template #footer>
+          <div class="crash-log-footer">
+            <n-button size="small" @click="refreshCrashLog">刷新</n-button>
+            <n-button size="small" type="error" @click="clearCrashLog">
+              清空日志
+            </n-button>
+          </div>
+        </template>
+      </n-modal>
 
       <!-- 限流等待提示 -->
       <n-alert
@@ -2447,9 +2495,70 @@ const handleRateLimitWaiting = (data) => {
   rateLimitMessage.value = `Token刷新限流等待中，预计等待 ${data.waitSeconds} 秒（队列: ${data.queueSize}）`;
 };
 
+// ==================== 游戏崩溃日志入口 ====================
+// 游戏页(public/game/crash-capture.js)把崩溃/异常写入 localStorage, 刷新后不丢;
+// 这里读取展示, 方便移动端没有控制台时排查"游戏崩溃刷新/进不去"。
+const CRASH_LOG_KEY = "xyzw_crash_log_v1";
+// 触发红叹号的"异常类"事件 (boot/beforeunload/pagehide/reload-call 属于常规流转, 不告警)
+const CRASH_ALERT_TYPES = new Set([
+  "js-error",
+  "promise-rejection",
+  "console-error",
+  "webgl-context-lost",
+  "res-error",
+  "boot-error",
+  "session-restart",
+]);
+const crashEntries = ref([]);
+const showCrashModal = ref(false);
+const crashErrorCount = computed(
+  () => crashEntries.value.filter((e) => CRASH_ALERT_TYPES.has(e.type)).length,
+);
+// 新日志在上
+const crashEntriesDesc = computed(() => [...crashEntries.value].reverse());
+
+const isCrashErrorType = (type) => CRASH_ALERT_TYPES.has(type);
+const formatCrashTime = (t) => {
+  const d = new Date(t);
+  return isNaN(d) ? t : d.toLocaleString();
+};
+const formatCrashExtra = (extra) => {
+  try {
+    return Object.entries(extra)
+      .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`)
+      .join("  ");
+  } catch {
+    return String(extra);
+  }
+};
+
+function refreshCrashLog() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CRASH_LOG_KEY) || "[]");
+    crashEntries.value = Array.isArray(raw) ? raw : [];
+  } catch {
+    crashEntries.value = [];
+  }
+}
+
+function openCrashLog() {
+  refreshCrashLog();
+  showCrashModal.value = true;
+}
+
+function clearCrashLog() {
+  try {
+    localStorage.removeItem(CRASH_LOG_KEY);
+  } catch {}
+  crashEntries.value = [];
+}
+
 // 生命周期
 onMounted(async () => {
   tokenStore.initTokenStore();
+
+  // 读取游戏页崩溃日志, 有异常时页面头部显示红叹号入口
+  refreshCrashLog();
 
   // 监听限流等待事件
   $emit.on("token:refresh:waiting", handleRateLimitWaiting);
@@ -2516,6 +2625,116 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.2);
   backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+/* 游戏崩溃日志红叹号入口: 挂在头部右上角, 与主题切换按钮并排 */
+.crash-badge {
+  position: absolute;
+  right: 40px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  cursor: pointer;
+  animation: crash-badge-pulse 1.5s ease-in-out infinite;
+}
+
+.crash-badge-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e53e3e;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.crash-badge-count {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@keyframes crash-badge-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(229, 62, 62, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(229, 62, 62, 0);
+  }
+}
+
+/* 崩溃日志弹窗 */
+.crash-log-list {
+  max-height: 60vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crash-log-empty {
+  color: #999;
+  text-align: center;
+  padding: 24px 0;
+}
+
+.crash-log-item {
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.crash-log-item-error {
+  border-color: rgba(229, 62, 62, 0.55);
+  background: rgba(229, 62, 62, 0.06);
+}
+
+.crash-log-item-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.crash-log-type {
+  font-weight: 600;
+  color: #e53e3e;
+  word-break: break-all;
+}
+
+.crash-log-time {
+  color: #888;
+  white-space: nowrap;
+}
+
+.crash-log-msg {
+  word-break: break-all;
+  white-space: pre-wrap;
+  color: var(--text-primary, #333);
+}
+
+.crash-log-extra {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #888;
+  word-break: break-all;
+}
+
+.crash-log-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* 控制台入口: 固定在视口左上角, 跟随页面滚动始终停留在当前可见区域顶部。

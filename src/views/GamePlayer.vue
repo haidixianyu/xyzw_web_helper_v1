@@ -9,6 +9,7 @@
         :src="gameSrc"
         class="game-iframe"
         allow="fullscreen; autoplay; clipboard-write"
+        @load="onFrameLoad"
       />
     </div>
   </div>
@@ -118,15 +119,48 @@ function goBack() {
   router.push('/tokens')
 }
 
+// ==================== 崩溃取证辅助 ====================
+// 游戏页(public/game/crash-capture.js)会把崩溃日志写进 localStorage 并 postMessage 转发到这里;
+// 宿主与游戏页同源, 控制台里也能直接读 localStorage.getItem('xyzw_crash_log_v1') 回看。
+
+// 统计 iframe 重载次数: 游戏页自行刷新/崩溃重载时这里会再次触发 load
+let frameLoadCount = 0
+function onFrameLoad() {
+  frameLoadCount++
+  if (frameLoadCount > 1) {
+    console.warn(
+      `[游戏取证] iframe 第 ${frameLoadCount - 1} 次重载 @ ${new Date().toLocaleTimeString()}，` +
+        `控制台执行 __crashLog() 可回看崩溃日志`
+    )
+  }
+}
+
+// 实时转发: 游戏页崩溃日志直接打印到宿主控制台
+function onCrashMessage(e) {
+  const d = e.data
+  if (d && d.type === 'xyzw-crash-log' && d.entry) {
+    console.warn('[游戏取证]', d.entry.type, d.entry.msg || '', d.entry)
+  }
+}
+
 // 游戏路由期间把宿主页面刷黑并锁死滚动, 避免 iOS 上 iframe 重绘白闪时露出浅色
 // 背景, 或 iframe 内容把宿主页面带出滚动区域
 onMounted(async () => {
   document.documentElement.classList.add('xyzw-game-route')
+  window.addEventListener('message', onCrashMessage)
+  // 宿主页自身被整页刷新(浏览器 OOM/崩溃的典型表现)时 mounted 会再次执行
+  try {
+    const navType = performance.getEntriesByType?.('navigation')?.[0]?.type
+    if (navType === 'reload') {
+      console.warn('[游戏取证] 宿主页发生整页刷新 — 若非手动操作，多为浏览器崩溃/内存不足杀页')
+    }
+  } catch {}
   await ensureBinData()
   frameReady.value = true
 })
 onUnmounted(() => {
   document.documentElement.classList.remove('xyzw-game-route')
+  window.removeEventListener('message', onCrashMessage)
 })
 </script>
 
