@@ -8,6 +8,11 @@
   "use strict";
 
   var SORT_KEY = "sh1_sort_mode_v1";
+  // 分组筛选持久化: 切换账号(整页 reload)后保持原分组, 不需要重新选
+  var GROUP_KEY = "sh1_group_filter_v1";
+  // 本帧(页面加载)时间戳: URL 上的 bin_id 在帧内切换账号后不会更新,
+  // 因此"帧加载后发生过新登录"时以登录记录(actual_login_bin_id)为准, 否则以 URL 为准
+  var FRAME_BOOT_AT = Date.now();
   var SORT_MODES = [
     { key: "name", label: "名称" },
     { key: "server", label: "区服" },
@@ -316,6 +321,21 @@
     return "name";
   }
 
+  function loadSavedGroup() {
+    try {
+      return localStorage.getItem(GROUP_KEY) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function saveGroup(name) {
+    try {
+      if (name) localStorage.setItem(GROUP_KEY, name);
+      else localStorage.removeItem(GROUP_KEY);
+    } catch (e) {}
+  }
+
   function sortLabel(mode) {
     var found = SORT_MODES.find(function (m) {
       return m.key === mode;
@@ -360,6 +380,22 @@
       }
     });
 
+    // 统一 id 为 token.id 并去重: bin_file_list 里可能存的是改名前的旧键,
+    // 与 IndexedDB 直读的 token.id 条目是同一账号却出现两行,
+    // 且"当前登录"比对 token.id 时旧键那条永远匹配不上(不高亮)
+    var seenIds = {};
+    var normalized = [];
+    list.forEach(function (item) {
+      if (!item) return;
+      var token =
+        info.tokenByKey[item.id] || info.tokenByKey[shortIdOf(item.id)];
+      if (token) item.id = token.id;
+      if (seenIds[item.id]) return;
+      seenIds[item.id] = true;
+      normalized.push(item);
+    });
+    list = normalized;
+
     if (sortMode === "name") {
       list.sort(function (a, b) {
         return cmpZh(a.name, b.name) || cmpZh(a.server, b.server);
@@ -389,12 +425,20 @@
   function currentBinId() {
     try {
       var params = new URLSearchParams(window.location.search);
-      return (
-        params.get("bin_id") ||
-        params.get("id") ||
-        localStorage.getItem("current_bin_id") ||
-        ""
-      );
+      var urlBin = params.get("bin_id") || params.get("id") || "";
+      var loginAt = Number(localStorage.getItem("actual_login_bin_at") || 0);
+      if (
+        loginAt > FRAME_BOOT_AT &&
+        localStorage.getItem("actual_login_bin_id")
+      ) {
+        // 帧内切换过账号: 以实际登录记录为准(与 sh1.js 面板顶部"当前登录BIN"一致)
+        return (
+          localStorage.getItem("actual_login_bin_id") ||
+          localStorage.getItem("current_bin_id") ||
+          urlBin
+        );
+      }
+      return urlBin || localStorage.getItem("current_bin_id") || "";
     } catch (e) {
       return "";
     }
@@ -416,6 +460,7 @@
       groups.sort(cmpZh);
       if (state.group && groups.indexOf(state.group) === -1) {
         state.group = "";
+        saveGroup("");
       }
       sel.innerHTML = "";
       var optAll = document.createElement("option");
@@ -438,6 +483,12 @@
 
     var currentId = currentBinId();
     var tokenMap = tokenInfo().tokenByKey;
+    // 兜底归一: currentId 可能是旧键/别名, 映射到 token.id 再比对(列表 id 已统一为 token.id)
+    if (currentId) {
+      var currentToken =
+        tokenMap[currentId] || tokenMap[shortIdOf(currentId)];
+      if (currentToken) currentId = currentToken.id;
+    }
 
     listEl.__enhanceBusy = true;
     listEl.innerHTML = "";
@@ -556,12 +607,19 @@
       "width:20px !important;height:20px !important;min-width:20px !important;" +
       "padding:0 !important;margin:0 0 0 3px !important;" +
       "font-size:11px !important;line-height:20px !important;" +
-      "border-radius:3px !important;flex-shrink:0 !important;}";
+      "border-radius:3px !important;flex-shrink:0 !important;}" +
+      // 当前登录账号行: 高亮 + 名称加粗, 一眼可辨
+      "#binList .binItem.active{background:#e8f1ff !important;" +
+      "border-left:3px solid #1677ff !important;}" +
+      "#binList .binItem.active .binItemName{" +
+      "font-weight:700 !important;color:#1677ff !important;}" +
+      "#binList .binItem.active .binItemInfo{color:#1677ff !important;opacity:0.75;}";
     document.head.appendChild(style);
   }
 
   // ---------- 启动 ----------
-  var state = { keys: [], group: "" };
+  // 分组筛选从 localStorage 恢复, 切换账号重载后保持原分组
+  var state = { keys: [], group: loadSavedGroup() };
 
   function enhance() {
     var panel = $("binTool");
@@ -596,6 +654,7 @@
         "color:#666;font-size:13px;";
       groupSel.onchange = function () {
         state.group = groupSel.value;
+        saveGroup(state.group);
         renderList(listEl);
       };
       toolbar.appendChild(groupSel);

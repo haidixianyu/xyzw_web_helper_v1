@@ -1,5 +1,6 @@
 import { getTowerActCandidates } from "../towerActId.js";
 import { workerSleep } from "../workerTimer.js";
+import { isSameGameValue } from "../gameValue.js";
 
 /**
  * 爬塔类任务
@@ -1552,6 +1553,196 @@ export function createTasksTower(deps) {
     message.success("批量使用道具结束");
   };
 
+  // 合成进度任务的奖励说明，key 为任务等级（taskId 末两位），仅用于日志
+  const mergeRewardMapping = {
+    2: { name: "短裙手套", reward: "10随机红色碎片" },
+    3: { name: "拽拽菜篮", reward: "2黄金鱼竿" },
+    4: { name: "狂野菜板", reward: "2招募令" },
+    5: { name: "大胃锅", reward: "2珍珠" },
+    6: { name: "幽影茶壶", reward: "5皮肤币" },
+    7: { name: "愤怒面包机", reward: "2珍珠" },
+    8: { name: "惊讶榨汁机", reward: "1四圣宝珠碎片" },
+    9: { name: "动感电饭锅", reward: "5000白玉" },
+    10: { name: "迅捷烤炉", reward: "12珍珠" },
+    11: { name: "至尊打蛋机", reward: "15彩玉" },
+    12: { name: "完美烤炉", reward: "24珍珠" },
+  };
+
+  /**
+   * 执行一轮合成：
+   * 1. 领取已完成的合成等级奖励
+   * 2. 合成棋盘上同 id 物品（8级以上走服务器智能合成）
+   *
+   * 从 batchMergeItems 抽取，供「领取+使用+合成」组合任务腾位复用。
+   *
+   * @returns {{ok: boolean, merged: boolean, claimed: boolean}}
+   *   ok     - false 表示棋盘状态读取失败（由调用方决定重试或失败）
+   *   merged - 实际执行过合成命令（真实棋盘进度）
+   *   claimed- 至少领取过一个等级奖励
+   */
+  const runMergeRound = async (tokenId, tokenName) => {
+    const failed = { ok: false, merged: false, claimed: false };
+    let claimed = false;
+
+    let infoRes = null;
+    try {
+      infoRes = await tokenStore.sendMessageWithPromise(
+        tokenId,
+        "mergebox_getinfo",
+        { actType: 1 },
+        5000
+      );
+    } catch (err) {
+      // 与其他命令一致：瞬时失败不应拖垮整个账号，由调用方的防死循环兜底
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${tokenName} 获取活动信息失败: ${err?.message || err}`,
+        type: "error",
+      });
+      return failed;
+    }
+
+    if (!infoRes || !infoRes.mergeBox) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${tokenName} 返回数据缺少 mergeBox`,
+        type: "warning",
+      });
+      return failed;
+    }
+
+    // 领取已完成的合成等级奖励
+    if (infoRes.mergeBox.taskMap) {
+      const taskMap = infoRes.mergeBox.taskMap;
+      const taskClaimMap = infoRes.mergeBox.taskClaimMap || {};
+
+      for (const taskId in taskMap) {
+        if (shouldStop.value) break;
+        if (taskMap[taskId] !== 0 && !taskClaimMap[taskId]) {
+          // 仅成功时计数/记日志，便于调用方区分「领到奖励」和「真实合成进度」
+          const claimRes = await tokenStore
+            .sendMessageWithPromise(
+              tokenId,
+              "mergebox_claimmergeprogress",
+              { actType: 1, taskId: parseInt(taskId) },
+              2000
+            )
+            .catch(() => null);
+          if (claimRes === null) continue;
+
+          const idStr = String(taskId);
+          const lastTwo = parseInt(idStr.slice(-2));
+          const taskInfo = mergeRewardMapping[lastTwo];
+          const taskDesc = taskInfo
+            ? `${lastTwo}级 ${taskInfo.reward ? " 奖励" + taskInfo.reward : ""}`
+            : `任务${taskId}`;
+
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName} 领取合成奖励: ${taskDesc}`,
+            type: "success",
+          });
+          claimed = true;
+          await workerSleep(500);
+        }
+      }
+    }
+
+    // 解析 gridMap，两两合成同 id 物品
+    const gridMap = infoRes.mergeBox.gridMap || {};
+    const items = [];
+
+    for (const xStr in gridMap) {
+      for (const yStr in gridMap[xStr]) {
+        const item = gridMap[xStr][yStr];
+        if (
+          isSameGameValue(item.gridConfId, 0) &&
+          item.gridItemId > 0 &&
+          !item.isLock
+        ) {
+          items.push({
+            x: parseInt(xStr),
+            y: parseInt(yStr),
+            id: item.gridItemId,
+          });
+        }
+      }
+    }
+
+    // 按 gridItemId 分组
+    const groupedItems = {};
+    items.forEach((item) => {
+      if (!groupedItems[item.id]) {
+        groupedItems[item.id] = [];
+      }
+      groupedItems[item.id].push(item);
+    });
+
+    // 检查是否有可合成项
+    let hasPotentialMerge = false;
+    for (const id in groupedItems) {
+      if (groupedItems[id].length >= 2) {
+        hasPotentialMerge = true;
+        break;
+      }
+    }
+
+    if (!hasPotentialMerge) {
+      return { ok: true, merged: false, claimed };
+    }
+
+    const isLevel8OrAbove =
+      infoRes.mergeBox.taskMap &&
+      infoRes.mergeBox.taskMap["251212208"] &&
+      infoRes.mergeBox.taskMap["251212208"] !== 0;
+
+    if (isLevel8OrAbove) {
+      // 8级以上使用智能合成，一次调用处理整个棋盘
+      const autoRes = await tokenStore
+        .sendMessageWithPromise(
+          tokenId,
+          "mergebox_automergeitem",
+          { actType: 1 },
+          10000
+        )
+        .catch(() => null);
+      await workerSleep(1500);
+      return { ok: true, merged: autoRes !== null, claimed };
+    }
+
+    // 8级以下手动两两合成
+    let merged = false;
+    for (const id in groupedItems) {
+      if (shouldStop.value) break;
+      const group = groupedItems[id];
+      while (group.length >= 2) {
+        if (shouldStop.value) break;
+        const source = group.shift();
+        const target = group.shift();
+
+        // 只统计成功的合成，保证调用方的防死循环计数反映真实进度
+        const mergeRes = await tokenStore
+          .sendMessageWithPromise(
+            tokenId,
+            "mergebox_mergeitem",
+            {
+              actType: 1,
+              sourcePos: { gridX: source.x, gridY: source.y },
+              targetPos: { gridX: target.x, gridY: target.y },
+            },
+            1000
+          )
+          .catch(() => null);
+        if (mergeRes !== null) {
+          merged = true;
+        }
+        await workerSleep(300);
+      }
+    }
+
+    return { ok: true, merged, claimed };
+  };
+
   /**
    * 批量合成
    */
@@ -1584,106 +1775,16 @@ export function createTasksTower(deps) {
         while (loopCount < MAX_LOOPS && !shouldStop.value) {
           loopCount++;
 
-          // 获取当前信息
-          const infoRes = await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "mergebox_getinfo",
-            { actType: 1 },
-            5000
-          );
+          // 一轮：领取等级奖励 + 合成同 id 物品
+          const round = await runMergeRound(tokenId, token.name);
 
-          if (!infoRes || !infoRes.mergeBox) {
-            addLog({
-               time: new Date().toLocaleTimeString(),
-               message: `${token.name} 返回数据缺少 mergeBox`,
-               type: "warning",
-             });
-             break;
+          // 棋盘状态读取失败：按任务失败处理，不伪装成「无可合成物品」
+          if (!round.ok) {
+            throw new Error("获取合成盒子信息失败");
           }
 
-          // 领取合成奖励
-          if (infoRes.mergeBox.taskMap) {
-            const taskMap = infoRes.mergeBox.taskMap;
-            const taskClaimMap = infoRes.mergeBox.taskClaimMap || {};
-
-            const rewardMapping = {
-              2: { name: "短裙手套", reward: "10随机红色碎片" },
-              3: { name: "拽拽菜篮", reward: "2黄金鱼竿" },
-              4: { name: "狂野菜板", reward: "2招募令" },
-              5: { name: "大胃锅", reward: "2珍珠" },
-              6: { name: "幽影茶壶", reward: "5皮肤币" },
-              7: { name: "愤怒面包机", reward: "2珍珠" },
-              8: { name: "惊讶榨汁机", reward: "1四圣宝珠碎片" },
-              9: { name: "动感电饭锅", reward: "5000白玉" },
-              10: { name: "迅捷烤炉", reward: "12珍珠" },
-              11: { name: "至尊打蛋机", reward: "15彩玉" },
-              12: { name: "完美烤炉", reward: "24珍珠" }
-            };
-
-            for (const taskId in taskMap) {
-              if (shouldStop.value) break;
-              if (taskMap[taskId] !== 0 && !taskClaimMap[taskId]) {
-                 await tokenStore.sendMessageWithPromise(
-                   tokenId,
-                   "mergebox_claimmergeprogress",
-                   { actType: 1, taskId: parseInt(taskId) },
-                   2000
-                 ).catch(() => {});
-
-                 const idStr = String(taskId);
-                 const lastTwo = parseInt(idStr.slice(-2));
-                 const taskInfo = rewardMapping[lastTwo];
-                 const taskDesc = taskInfo 
-                    ? `${lastTwo}级 ${taskInfo.reward ? " 奖励" + taskInfo.reward : ""}` 
-                    : `任务${taskId}`;
-                 
-                 addLog({
-                   time: new Date().toLocaleTimeString(),
-                   message: `${token.name} 领取合成奖励: ${taskDesc}`,
-                   type: "success",
-                 });
-                 await workerSleep(500);
-              }
-            }
-          }
-
-          // 解析 gridMap
-          const gridMap = infoRes.mergeBox.gridMap || {};
-          const items = [];
-
-          // 收集所有 gridConfId === 0 的物品
-          for (const xStr in gridMap) {
-            for (const yStr in gridMap[xStr]) {
-              const item = gridMap[xStr][yStr];
-              if (item.gridConfId == 0 && item.gridItemId > 0 && !item.isLock) {
-                items.push({
-                  x: parseInt(xStr),
-                  y: parseInt(yStr),
-                  id: item.gridItemId
-                });
-              }
-            }
-          }
-
-          // 按 gridItemId 分组
-          const groupedItems = {};
-          items.forEach(item => {
-            if (!groupedItems[item.id]) {
-              groupedItems[item.id] = [];
-            }
-            groupedItems[item.id].push(item);
-          });
-
-          // 检查是否有可合成项
-          let hasPotentialMerge = false;
-          for (const id in groupedItems) {
-            if (groupedItems[id].length >= 2) {
-              hasPotentialMerge = true;
-              break;
-            }
-          }
-
-          if (!hasPotentialMerge) {
+          // 既没领取奖励也没合成 -> 没有剩余操作
+          if (!round.merged && !round.claimed) {
             if (loopCount === 1) {
               addLog({
                 time: new Date().toLocaleTimeString(),
@@ -1694,43 +1795,6 @@ export function createTasksTower(deps) {
             break;
           }
 
-          const isLevel8OrAbove = infoRes.mergeBox.taskMap && infoRes.mergeBox.taskMap["251212208"] && infoRes.mergeBox.taskMap["251212208"] !== 0;
-
-          if (isLevel8OrAbove) {
-            // 8级以上使用智能合成
-            await tokenStore.sendMessageWithPromise(
-              tokenId,
-              "mergebox_automergeitem",
-              { actType: 1 },
-              10000 
-            );
-            await workerSleep(1500);
-          } else {
-            // 8级以下手动合成
-            for (const id in groupedItems) {
-              if (shouldStop.value) break;
-              const group = groupedItems[id];
-              // 两两合成
-              while (group.length >= 2) {
-                if (shouldStop.value) break;
-                const source = group.shift();
-                const target = group.shift();
-
-                await tokenStore.sendMessageWithPromise(
-                  tokenId,
-                  "mergebox_mergeitem",
-                  {
-                    actType: 1,
-                    sourcePos: { gridX: source.x, gridY: source.y },
-                    targetPos: { gridX: target.x, gridY: target.y }
-                  },
-                  1000
-                ).catch(() => {});
-                await workerSleep(300);
-              }
-            }
-          }
-          
           // 继续下一轮循环
           await workerSleep(500);
         }
@@ -1767,6 +1831,338 @@ export function createTasksTower(deps) {
     message.success("批量一键合成结束");
   };
 
+  /**
+   * 一键怪异塔领取+使用+合成（组合任务）
+   *
+   * 每个账号的完整流水：
+   * 1. 领取免费道具（freeEnergy），
+   * 2. 主循环：用钥匙直到用完或棋盘满（服务器 12300040）→ 合成一轮腾位
+   *    → 领取累计消耗奖励 → 补领新恢复的免费道具；钥匙没用完则继续下一轮，
+   * 3. 结束后汇总日志。
+   *
+   * 防护：连续多轮「零成功使用且合成无进展」才中止；棋盘读取失败按重试
+   * 处理；外层轮次上限，全程响应停止按钮。
+   */
+  const batchUseAndMergeItems = async () => {
+    if (selectedTokens.value.length === 0) return;
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    const taskPromises = selectedTokens.value.map(async (tokenId) => {
+      if (shouldStop.value) return;
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始怪异塔领取+使用+合成: ${token.name} ===`,
+          type: "info",
+        });
+
+        await ensureConnection(tokenId);
+
+        // ---- 第 1 步：领取免费道具（尽力而为，失败不中断） ----
+        try {
+          const freeRes = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "mergebox_getinfo",
+            { actType: 1 },
+            5000
+          );
+          const freeEnergy = freeRes?.mergeBox?.freeEnergy || 0;
+          if (freeEnergy > 0) {
+            const claimRes = await tokenStore
+              .sendMessageWithPromise(
+                tokenId,
+                "mergebox_claimfreeenergy",
+                { actType: 1 },
+                5000
+              )
+              .catch(() => null);
+            if (claimRes !== null) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 领取免费道具 ${freeEnergy} 个`,
+                type: "success",
+              });
+            }
+          } else {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 暂无免费道具可领取`,
+              type: "info",
+            });
+          }
+        } catch {
+          // 免费道具领取是尽力而为，主循环会重新拉取状态
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 查询免费道具失败，继续主流程`,
+            type: "warning",
+          });
+        }
+
+        // ---- 第 2 步：使用/合成主循环 ----
+        let totalUsed = 0;
+        let mergeRounds = 0;
+        let consecutiveErrors = 0;
+        let stallRounds = 0; // 连续「零成功使用」的轮数
+        const MAX_ROUNDS = 50;
+        const MAX_CONSECUTIVE_ERRORS = 3;
+        let aborted = false;
+        let costRewardClaimed = false;
+
+        while (!shouldStop.value && !aborted) {
+          // 每轮重新拉取剩余钥匙：领取免费道具和合成都会改变服务器侧数量
+          let lotteryLeftCnt = 0;
+          try {
+            const towerInfoRes = await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "evotower_getinfo",
+              {},
+              5000
+            );
+            lotteryLeftCnt = towerInfoRes?.evoTower?.lotteryLeftCnt || 0;
+            consecutiveErrors = 0;
+          } catch (err) {
+            // 与 openbox 一致：重试，连续失败才中止
+            consecutiveErrors++;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 获取怪异塔信息失败(${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}): ${err?.message || err}`,
+              type: "error",
+            });
+            if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+              aborted = true;
+              break;
+            }
+            await workerSleep(500);
+            continue;
+          }
+
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 第 ${mergeRounds + 1} 轮，剩余钥匙 ${lotteryLeftCnt}`,
+            type: "info",
+          });
+
+          // 内层循环：用钥匙直到用完或棋盘满
+          let usedThisRound = 0;
+          let costTotalCnt = null; // 惰性获取，用于选择开箱坐标
+          let openFailed = false; // 本轮有 openbox 调用失败
+          let gridFullThisRound = false; // 服务器本轮报 12300040
+
+          while (lotteryLeftCnt > 0 && !shouldStop.value) {
+            // 每轮获取一次累计使用次数，用于选择开箱坐标
+            if (costTotalCnt === null) {
+              try {
+                const infoRes = await tokenStore.sendMessageWithPromise(
+                  tokenId,
+                  "mergebox_getinfo",
+                  { actType: 1 },
+                  5000
+                );
+                costTotalCnt = infoRes?.mergeBox?.costTotalCnt || 0;
+              } catch (err) {
+                consecutiveErrors++;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 获取活动信息失败(${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}): ${err?.message || err}`,
+                  type: "error",
+                });
+                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                  aborted = true;
+                  break;
+                }
+                await workerSleep(500);
+                continue;
+              }
+            }
+
+            // 开箱坐标，与 batchUseItems 保持一致
+            let pos = {};
+            if (costTotalCnt < 2) {
+              pos = { gridX: 4, gridY: 5 };
+            } else if (costTotalCnt < 102) {
+              pos = { gridX: 7, gridY: 3 };
+            } else {
+              pos = { gridX: 6, gridY: 3 };
+            }
+
+            try {
+              await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "mergebox_openbox",
+                { actType: 1, pos },
+                5000
+              );
+              costTotalCnt++;
+              lotteryLeftCnt--;
+              totalUsed++;
+              usedThisRound++;
+              consecutiveErrors = 0;
+              openFailed = false;
+              await workerSleep(500);
+            } catch (err) {
+              const msg = String(err?.message || err);
+              openFailed = true;
+              if (msg.includes("12300040")) {
+                // 棋盘满：跳出内层循环，先合成腾位再重试
+                gridFullThisRound = true;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 棋盘已满，执行合成腾位`,
+                  type: "warning",
+                });
+                break;
+              }
+              // 其他失败也可能与格子有关，先合成再重试；停摆计数兜底
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 使用道具失败，合成后重试: ${msg}`,
+                type: "error",
+              });
+              break;
+            }
+          }
+
+          if (aborted) break;
+
+          // 合成一轮：领取等级奖励 + 腾出格子
+          mergeRounds++;
+          const round = await runMergeRound(tokenId, token.name);
+
+          // 统计「零成功使用」轮数：既兜底棋盘满重试，也兜底连续 openbox 失败
+          if (usedThisRound > 0) {
+            stallRounds = 0;
+          } else {
+            stallRounds++;
+          }
+
+          // 防死循环：没用到钥匙且没有真实合成
+          // openbox 失败仍会先合成再重试几次
+          if (usedThisRound === 0 && !round.merged) {
+            if (!openFailed) {
+              // 没有钥匙（或本来就没有）且棋盘已稳定
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: gridFullThisRound
+                  ? `${token.name} 棋盘已满且无可合成物品，停止任务`
+                  : `${token.name} 无钥匙可用且无可合成物品，停止任务`,
+                type: "warning",
+              });
+              break;
+            }
+            if (stallRounds >= MAX_CONSECUTIVE_ERRORS) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 连续 ${stallRounds} 轮无法使用道具且合成无进展，停止任务`,
+                type: "error",
+              });
+              aborted = true;
+              break;
+            }
+          }
+
+          // 棋盘状态读取失败：跳过本轮奖励领取，下一轮重试
+          if (!round.ok) {
+            await workerSleep(500);
+            continue;
+          }
+
+          // 领取累计消耗奖励（幂等，失败忽略）。
+          // 每轮都发请求——后续轮次可能解锁新档位——但只在首次成功时记日志
+          const costRes = await tokenStore
+            .sendMessageWithPromise(
+              tokenId,
+              "mergebox_claimcostprogress",
+              { actType: 1 },
+              5000
+            )
+            .catch(() => null);
+          if (costRes !== null && !costRewardClaimed) {
+            costRewardClaimed = true;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 已领取累计消耗奖励`,
+              type: "success",
+            });
+          }
+
+          // 顺手补领新恢复的免费道具
+          try {
+            const freeCheck = await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "mergebox_getinfo",
+              { actType: 1 },
+              5000
+            );
+            if ((freeCheck?.mergeBox?.freeEnergy || 0) > 0) {
+              await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "mergebox_claimfreeenergy",
+                { actType: 1 },
+                5000
+              );
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 补领免费道具 ${freeCheck.mergeBox.freeEnergy} 个`,
+                type: "success",
+              });
+            }
+          } catch {
+            // 免费道具补领尽力而为，忽略失败
+          }
+
+          // 外层轮次上限
+          if (mergeRounds >= MAX_ROUNDS) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 已达最大轮次 ${MAX_ROUNDS}，停止任务`,
+              type: "warning",
+            });
+            break;
+          }
+
+          await workerSleep(500);
+        }
+
+        tokenStatus.value[tokenId] = aborted ? "failed" : "completed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== ${token.name} 怪异塔领取+使用+合成完成: 使用钥匙 ${totalUsed} 个，合成 ${mergeRounds} 轮 ===`,
+          type: aborted ? "error" : "success",
+        });
+      } catch (error) {
+        console.error(error);
+        tokenStatus.value[tokenId] = "failed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 怪异塔领取+使用+合成失败: ${error.message || "未知错误"}`,
+          type: "error",
+        });
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 断开连接`,
+          type: "info",
+        });
+      }
+    });
+
+    await Promise.all(taskPromises);
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success("批量怪异塔领取+使用+合成结束");
+  };
+
   return {
     climbTower,
     climbWeirdTower,
@@ -1775,6 +2171,7 @@ export function createTasksTower(deps) {
     claimSkinChallengeRewards,
     batchUseItems,
     batchMergeItems,
+    batchUseAndMergeItems,
   };
 }
 

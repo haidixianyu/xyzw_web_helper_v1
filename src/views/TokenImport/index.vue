@@ -317,6 +317,13 @@
                 清空选择
               </n-button>
             </template>
+            <n-checkbox
+              class="group-only-filter"
+              :checked="showOnlySelectedGroupTokens"
+              @update:checked="(v) => (showOnlySelectedGroupTokens = v)"
+            >
+              只看已选分组
+            </n-checkbox>
           </div>
 
           <div class="header-row-sub">
@@ -360,7 +367,7 @@
 
         <div class="tokens-grid" v-if="viewMode === 'card'">
           <a-card
-            v-for="(token, index) in sortedTokens"
+            v-for="(token, index) in visibleTokens"
             :key="token.id"
             draggable="true"
             @dragstart="handleDragStart(index, $event)"
@@ -576,7 +583,7 @@
         <!-- List View -->
         <div class="tokens-list" v-else>
           <n-card
-            v-for="(token, index) in sortedTokens"
+            v-for="(token, index) in visibleTokens"
             :key="token.id"
             draggable="true"
             @dragstart="handleDragStart(index, $event)"
@@ -1190,6 +1197,19 @@ const selectedMultiGameTokens = computed(() =>
     multiGameSelectedTokenIds.value.has(token.id),
   ),
 );
+
+// 只看已选分组: 列表仅显示选中分组内的账号(未选分组时不生效, 显示全部)
+const showOnlySelectedGroupTokens = ref(false);
+const visibleTokens = computed(() => {
+  if (
+    !showOnlySelectedGroupTokens.value ||
+    selectedGroupIds.value.length === 0
+  ) {
+    return sortedTokens.value;
+  }
+  const ids = selectedGroupTokenIds.value;
+  return sortedTokens.value.filter((t) => ids.has(t.id));
+});
 function setMultiGameTokenSelected(tokenId, checked) {
   multiGameSelectedTokenIds.value = toggleTokenSelection(
     multiGameSelectedTokenIds.value,
@@ -1245,17 +1265,31 @@ const handleDrop = (index, event) => {
   event.preventDefault();
   if (dragIndex.value === null || dragIndex.value === index) return;
 
-  // 使用当前显示的列表（sortedTokens）来进行重新排序
+  // 使用当前显示的列表（visibleTokens, 含分组过滤）来进行重新排序
   // 这样可以确保用户看到的顺序就是最终保存的顺序
-  const currentTokens = [...sortedTokens.value];
-  const draggedItem = currentTokens[dragIndex.value];
+  const shownTokens = [...visibleTokens.value];
+  const draggedItem = shownTokens[dragIndex.value];
 
   // 移动元素
-  currentTokens.splice(dragIndex.value, 1);
-  currentTokens.splice(index, 0, draggedItem);
+  shownTokens.splice(dragIndex.value, 1);
+  shownTokens.splice(index, 0, draggedItem);
+
+  // 过滤开启时只重排可见账号, 其余账号保持原有相对位置（不能丢账号）
+  let newOrder;
+  if (shownTokens.length === sortedTokens.value.length) {
+    newOrder = shownTokens;
+  } else {
+    const shownSet = new Set(shownTokens.map((t) => t.id));
+    let vi = 0;
+    newOrder = [];
+    sortedTokens.value.forEach((t) => {
+      if (shownSet.has(t.id)) newOrder.push(shownTokens[vi++]);
+      else newOrder.push(t);
+    });
+  }
 
   // 更新 store
-  tokenStore.gameTokens = currentTokens;
+  tokenStore.gameTokens = newOrder;
 
   // 切换到手动排序模式，防止自动排序打乱顺序
   sortConfig.value.field = "manual";
@@ -2248,6 +2282,8 @@ function convertBinToLx(buf) {
 function showGameVersionDialog(title, onPick) {
   const d = dialog.warning({
     title,
+    // 限制宽度: 移动端上默认对话框会超出屏幕导致按钮被截断
+    style: "width: min(440px, calc(100vw - 32px))",
     content: () =>
       h("div", { style: "line-height:2" }, [
         h("p", { style: "margin:0" }, "V1：原版本（抖音 H5 渠道）"),
@@ -2265,7 +2301,10 @@ function showGameVersionDialog(title, onPick) {
     action: () =>
       h(
         "div",
-        { style: "display:flex;gap:8px;justify-content:flex-end" },
+        {
+          style:
+            "display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap",
+        },
         [
           h(
             NButton,
@@ -3123,6 +3162,11 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--text-secondary, #667085);
   white-space: nowrap;
+}
+
+.group-only-filter {
+  margin-left: 4px;
+  font-size: 12px;
 }
 
 .group-chip {

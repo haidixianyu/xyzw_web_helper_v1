@@ -55,7 +55,7 @@
     <!-- v= 缓存穿透: 这些加载器脚本改动后必须让客户端重新拉取, 否则仍跑旧逻辑
          (现象: 网络面板里 manifest 返回的还是旧的 0.32.0-android bundleVers)。 -->
     <!-- 崩溃/刷新取证: 必须最先加载, 才能捕获后续所有脚本的错误与刷新调用点 -->
-    <script src="crash-capture.js?v=1019a" charset="utf-8"></script>
+    <script src="crash-capture.js?v=1019b" charset="utf-8"></script>
     <!-- Hortor H5-SDK（官方入口页同步引入，launcher 依赖 HORTOR_AGENT.exitGame 等方法） -->
     <script src="sdk_agent.min.js?v=1017b" charset="utf-8"></script>
     <script src="hortor-agent-shim.js?v=1017b" charset="utf-8"></script>
@@ -72,9 +72,9 @@
     <script src="main.2a00e.js?v=1017b" charset="utf-8"></script>
     <script src="cocos2d-js-min.a5841.js?v=1017b" charset="utf-8"></script>
     <script src="xh.js?v=1017c" charset="utf-8"></script>
-    <script src="sh1.js?v=1018b" charset="utf-8"></script>
+    <script src="sh1.js?v=1019d" charset="utf-8"></script>
     <!-- 上号器增强层: 全量清单/分组/排序/NaN修复, 叠加在原版面板上; 注入逻辑仍由 sh1.js 完成 -->
-    <script src="sh1-enhance.js?v=1018a" charset="utf-8"></script>
+    <script src="sh1-enhance.js?v=1019d" charset="utf-8"></script>
     <script src="bin-tool-drag-patch.js?v=1017b" charset="utf-8"></script>
     <script src="nightmare-skip.js?v=1017b" charset="utf-8"></script>
     <script src="map-zoom.js?v=1017c" charset="utf-8"></script>

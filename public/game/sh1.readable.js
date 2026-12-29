@@ -29,9 +29,30 @@
   }
 
   function getCurrentBinId() {
+    // URL 参数在 iframe 上是固定的, 上号器切换账号(写 current_bin_id 后 reload)后 URL 不会变,
+    // 再用 URL 会导致高亮停留在切换前的旧账号。
+    // 因此: 本帧加载之后若发生过新的登录(actual_login_bin_at 晚于帧加载时间), 以登录记录为准;
+    // 否则(新开页面/上次会话的旧登录记录)以 URL 为准。
     var params = new URLSearchParams(window.location.search);
-    return params.get("bin_id") || params.get("id") || localStorage.getItem("current_bin_id");
+    var urlBin = params.get("bin_id") || params.get("id") || "";
+    try {
+      var loginAt = Number(localStorage.getItem("actual_login_bin_at") || 0);
+      if (
+        loginAt > FRAME_BOOT_AT &&
+        localStorage.getItem("actual_login_bin_id")
+      ) {
+        return (
+          localStorage.getItem("actual_login_bin_id") ||
+          localStorage.getItem("current_bin_id") ||
+          urlBin
+        );
+      }
+    } catch (e) {}
+    return urlBin || localStorage.getItem("current_bin_id");
   }
+
+  // 本帧(页面加载)时间戳: 用于区分"URL 带的新账号"与"帧内切换过的账号"
+  var FRAME_BOOT_AT = Date.now();
 
   function hexToBytes(hex) {
     const matches = hex.match(/.{1,2}/g);
@@ -769,8 +790,11 @@
       }
     }
 
-    // 保存实际登录的 BIN ID
+    // 保存实际登录的 BIN ID（带时间戳, 供面板判断"帧内是否切换过账号"）
     localStorage.setItem("actual_login_bin_id", binId);
+    try {
+      localStorage.setItem("actual_login_bin_at", String(Date.now()));
+    } catch (e) {}
 
     showToast("✅ 登陆成功", "success");
     console.log("[上号器] 注入完成，binId:", binId);

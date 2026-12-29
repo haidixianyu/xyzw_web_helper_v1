@@ -857,6 +857,24 @@
                 >
                   一键爬怪异塔
                 </n-button>
+                <n-tooltip placement="top" style="max-width: 340px;">
+                  <template #trigger>
+                    <n-button
+                      size="small"
+                      type="primary"
+                      @click="batchUseAndMergeItems"
+                      :disabled="
+                        isRunning ||
+                        selectedTokens.length === 0 ||
+                        !isWeirdTowerActivityOpen
+                      "
+                    >
+                      一键完成
+                    </n-button>
+                  </template>
+                  怪异塔一键完成（领取+使用+合成）：① 领取免费道具 ② 循环使用钥匙，棋盘满时自动合成腾位 ③ 每轮领取合成等级奖励与累计消耗奖励 ④ 顺手补领新恢复的免费道具。
+                  棋盘满且无可合成物品、或连续多轮无进展时自动停止，结束后汇总使用钥匙数与合成轮数。
+                </n-tooltip>
                 <n-button
                   size="small"
                   @click="batchUseItems"
@@ -6390,6 +6408,7 @@ const taskGroupDefinitions = [
       "climbWeirdTower",
       "batchUseItems",
       "batchMergeItems",
+      "batchUseAndMergeItems",
       "batchClaimWeirdTowerAll",
     ],
   },
@@ -7453,6 +7472,7 @@ const executeScheduledTask = async (task) => {
           "climbWeirdTower",
           "batchUseItems",
           "batchMergeItems",
+          "batchUseAndMergeItems",
           "batchClaimWeirdTowerAll",
         ].includes(taskName) &&
         !isWeirdTowerActivityOpen.value
@@ -10239,6 +10259,7 @@ const {
   claimSkinChallengeRewards,
   batchUseItems,
   batchMergeItems,
+  batchUseAndMergeItems,
 } = tasksTower;
 
 const tasksCar = createTasksCar(createTaskDeps());

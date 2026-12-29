@@ -111,6 +111,16 @@
     console.log("崩溃日志已清空");
   };
 
+  // 同类事件 5 秒内只记一条, 防止游戏循环解析失败刷屏
+  var lastPushAt = {};
+  function pushThrottled(type, msg, stack, extra) {
+    var k = type + "|" + msg;
+    var now = Date.now();
+    if (lastPushAt[k] && now - lastPushAt[k] < 5000) return;
+    lastPushAt[k] = now;
+    push(type, msg, stack, extra);
+  }
+
   // ================= 1. 页面启动 / 上次会话回溯 / 心跳 =================
   (function boot() {
     var navType = null;
@@ -270,4 +280,56 @@
   window.addEventListener("pagehide", function (e) {
     push("pagehide", "页面隐藏/卸载 persisted=" + e.persisted);
   });
+
+  // ================= 5. JSON.parse / localStorage 探针 =================
+  // 定位 'Uncaught SyntaxError: "[object Object]" is not valid JSON':
+  //  ① json-parse-error: 谁在解析坏 JSON(含输入内容前 200 字 + 调用栈)
+  //  ② storage-bad-write: 谁把对象直接 setItem 进 localStorage(写入瞬间的键名 + 调用栈)
+  //  ③ storage-scan: 启动时扫出已损坏的键
+  (function () {
+    var origParse = JSON.parse.bind(JSON);
+    JSON.parse = function (text, reviver) {
+      try {
+        return origParse(text, reviver);
+      } catch (e) {
+        pushThrottled(
+          "json-parse-error",
+          (e && e.message) + " | input: " + trunc(text, 200),
+          e && e.stack
+        );
+        throw e;
+      }
+    };
+
+    try {
+      var origSet = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) {
+        try {
+          if (v === "[object Object]") {
+            pushThrottled(
+              "storage-bad-write",
+              '键 "' + k + '" 被写入对象(存成了 "[object Object]")',
+              new Error().stack
+            );
+          }
+        } catch (e) {}
+        return origSet.call(this, k, v);
+      };
+    } catch (e) {}
+
+    try {
+      var bad = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        var v = localStorage.getItem(k);
+        if (v && v.indexOf("[object Object]") !== -1) bad.push(k);
+      }
+      if (bad.length) {
+        push(
+          "storage-scan",
+          '启动扫描发现含 "[object Object]" 的键: ' + bad.join(", ")
+        );
+      }
+    } catch (e) {}
+  })();
 })();
