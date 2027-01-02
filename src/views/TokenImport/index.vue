@@ -1199,7 +1199,14 @@ const selectedMultiGameTokens = computed(() =>
 );
 
 // 只看已选分组: 列表仅显示选中分组内的账号(未选分组时不生效, 显示全部)
-const showOnlySelectedGroupTokens = ref(false);
+// 勾选状态持久化, 刷新后保持
+const GROUP_ONLY_KEY = "tokenOnlySelectedGroup";
+const showOnlySelectedGroupTokens = ref(
+  localStorage.getItem(GROUP_ONLY_KEY) === "1",
+);
+watch(showOnlySelectedGroupTokens, (v) => {
+  localStorage.setItem(GROUP_ONLY_KEY, v ? "1" : "0");
+});
 const visibleTokens = computed(() => {
   if (
     !showOnlySelectedGroupTokens.value ||

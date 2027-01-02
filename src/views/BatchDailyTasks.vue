@@ -844,6 +844,60 @@
                 </n-button>
               </n-space>
             </n-tab-pane>
+            <n-tab-pane name="propsVote" tab="金鱼">
+              <n-space>
+                <n-button
+                  size="small"
+                  :loading="fishClaimLoading"
+                  :disabled="fishClaimLoading || isRunning || selectedTokens.length === 0"
+                  @click="claimFishRewards"
+                >
+                  一键领金鱼道具
+                  <template #icon v-if="fishClaimLoading">
+                    <n-icon style="margin-left: 4px;">
+                      <Refresh />
+                    </n-icon>
+                  </template>
+                </n-button>
+              </n-space>
+              <n-space align="center" style="margin-top: 12px;">
+                <span class="batch-inline-label">投票数量</span>
+                <n-input-number
+                  v-model:value="autumnVoteCount"
+                  size="small"
+                  :min="1"
+                  :max="9999"
+                  :step="1"
+                  class="batch-count-input"
+                />
+                <n-button
+                  size="small"
+                  :loading="autumnVoteLoading"
+                  :disabled="autumnVoteLoading || isRunning || selectedTokens.length === 0"
+                  @click="autumnVote"
+                >
+                  投票
+                  <template #icon v-if="autumnVoteLoading">
+                    <n-icon style="margin-left: 4px;">
+                      <Refresh />
+                    </n-icon>
+                  </template>
+                </n-button>
+                <n-button
+                  size="small"
+                  :loading="autumnQueryLoading"
+                  :disabled="autumnQueryLoading || isRunning || selectedTokens.length === 0"
+                  @click="queryAutumnVotes"
+                >
+                  查询已投
+                  <template #icon v-if="autumnQueryLoading">
+                    <n-icon style="margin-left: 4px;">
+                      <Refresh />
+                    </n-icon>
+                  </template>
+                </n-button>
+              </n-space>
+            </n-tab-pane>
             <n-tab-pane name="weirdTower" tab="怪异塔">
               <n-space>
                 <n-button
@@ -1265,57 +1319,6 @@
                     {{ blackMarketTooltip }}
                   </div>
                 </n-tooltip>
-                <n-button
-                  size="small"
-                  :loading="fishClaimLoading"
-                  :disabled="fishClaimLoading || isRunning || selectedTokens.length === 0"
-                  @click="claimFishRewards"
-                >
-                  一键领金鱼道具
-                  <template #icon v-if="fishClaimLoading">
-                    <n-icon style="margin-left: 4px;">
-                      <Refresh />
-                    </n-icon>
-                  </template>
-                </n-button>
-              </n-space>
-              <n-space align="center" style="margin-top: 12px;">
-                <span class="batch-inline-label">中秋揽月</span>
-                <n-input-number
-                  v-model:value="autumnVoteCount"
-                  size="small"
-                  :min="1"
-                  :max="9999"
-                  :step="1"
-                  class="batch-count-input"
-                />
-                <span class="batch-inline-label">蜜饯</span>
-                <n-button
-                  size="small"
-                  :loading="autumnVoteLoading"
-                  :disabled="autumnVoteLoading || isRunning || selectedTokens.length === 0"
-                  @click="autumnVote"
-                >
-                  投票
-                  <template #icon v-if="autumnVoteLoading">
-                    <n-icon style="margin-left: 4px;">
-                      <Refresh />
-                    </n-icon>
-                  </template>
-                </n-button>
-                <n-button
-                  size="small"
-                  :loading="autumnQueryLoading"
-                  :disabled="autumnQueryLoading || isRunning || selectedTokens.length === 0"
-                  @click="queryAutumnVotes"
-                >
-                  查询已投
-                  <template #icon v-if="autumnQueryLoading">
-                    <n-icon style="margin-left: 4px;">
-                      <Refresh />
-                    </n-icon>
-                  </template>
-                </n-button>
               </n-space>
             </n-tab-pane>
             <n-tab-pane name="legacy" tab="功法">
@@ -5184,6 +5187,8 @@ const ITEM_NAMES = {
   35009: "零件",
   5286: "蜜饯",
   5287: "玉盏",
+  5303: "蜜饯",
+  5304: "盐罐",
   37001: "怪异塔钥匙",
 };
 
@@ -5222,10 +5227,10 @@ const readActivityEntries = (common) =>
     ? Array.from(common.entries())
     : Object.entries(common || {});
 
-// 定位悬赏活动（task 的键即 MissionType：1招募 2宝箱 3捕获 4盐罐 5金砖）。
+// 定位悬赏/金鱼活动（task 的键即 MissionType：1招募 2宝箱 3捕获 4盐罐 5金砖）。
 // 服务端可能省略进度为 0 / 未变化的任务键（实测有账号只返回 2~5），
 // 所以只要命中任意一个已知任务键即视为候选，按命中数打分取最优，
-// 再兜底用 record 的 missionId 范围（1~100）识别。
+// 再兜底用 record 的 missionId 范围（旧悬赏 1~100、元旦盐罐 161~220）识别。
 const pickBountyActivity = (result) => {
   const common = findCommonActivityInfo(result);
   if (!common) return null;
@@ -5236,7 +5241,10 @@ const pickBountyActivity = (result) => {
       .filter((key) => BOUNTY_TASKS.some((task) => task.id === key)).length;
     const recordKeys = readKeyList(item?.record).map((key) => Number(key));
     const recordInBountyRange =
-      recordKeys.length > 0 && recordKeys.every((key) => key >= 1 && key <= 100);
+      recordKeys.length > 0 &&
+      recordKeys.every(
+        (key) => (key >= 1 && key <= 100) || (key >= 161 && key <= 220),
+      );
     if (knownCount === 0 && !recordInBountyRange) continue;
     const score = knownCount * 2 + (recordInBountyRange ? 1 : 0);
     if (!best || score > best.score) best = { score, rawId, item };
@@ -5374,23 +5382,6 @@ const fetchFishProgress = async () => {
 // =====================
 const fishClaimLoading = ref(false);
 
-// 汇总已达成且未领取的档位（record 为已领取的 missionId 记录）
-const collectClaimableMissionIds = (task, record) => {
-  const claimed = new Set(readKeyList(record).map((key) => Number(key)));
-  const ids = [];
-  let reached = 0;
-  BOUNTY_TASKS.forEach((taskCfg, typeIndex) => {
-    const current = Number(readNumberKey(task, taskCfg.id)) || 0;
-    taskCfg.tiers.forEach((tier, starIndex) => {
-      if (current < tier) return;
-      reached++;
-      const missionId = typeIndex * 20 + (starIndex + 1);
-      if (!claimed.has(missionId)) ids.push(missionId);
-    });
-  });
-  return { ids, reached };
-};
-
 // 汇总响应里的奖励道具
 const sumRewardItems = (resp) => {
   const gained = new Map();
@@ -5404,7 +5395,13 @@ const sumRewardItems = (resp) => {
   return gained;
 };
 
-// 批量领取选中账号的金鱼道具（悬赏档位奖励）
+// 批量领取选中账号的金鱼道具（盐罐达标奖励）
+// 服务端档位 missionId 为分段连续 id（旧悬赏 1~100、元旦盐罐 161 起，实测 161~167 连领）,
+// 已领记录(record)是段内前缀。逐个尝试领取, 服务端拒绝(档位未解锁)即认为该段已领完, 跳下一段。
+const FISH_CLAIM_BLOCKS = [
+  [1, 100],
+  [161, 220],
+];
 const claimFishRewards = async () => {
   const targetIds =
     selectedTokens.value.length > 0 ? [...selectedTokens.value] : [];
@@ -5442,42 +5439,43 @@ const claimFishRewards = async () => {
           continue;
         }
 
-        const { ids, reached } = collectClaimableMissionIds(
-          activity.task,
-          activity.record,
+        const claimedIds = new Set(
+          readKeyList(activity.record).map((key) => Number(key)),
         );
-        if (ids.length === 0) {
+        const gained = new Map();
+        let claimed = 0;
+        for (const [start, end] of FISH_CLAIM_BLOCKS) {
+          for (let missionId = start; missionId <= end; missionId++) {
+            if (shouldStop.value) break;
+            if (claimedIds.has(missionId)) continue;
+            try {
+              const resp = await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "activity_claimtaskreward",
+                { activityId: activity.activityId, missionId },
+                8000,
+              );
+              for (const [itemId, value] of sumRewardItems(resp)) {
+                gained.set(itemId, (gained.get(itemId) || 0) + value);
+              }
+              claimed++;
+              claimedIds.add(missionId);
+            } catch (e) {
+              // 该段首个领不了的档位出现, 说明后续档位均未解锁, 结束此段
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+          if (shouldStop.value) break;
+        }
+
+        if (claimed === 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${name} 无待领取档位（已达成 ${reached} 档，均已领取）`,
+            message: `${name} 无待领取档位（已达成均已领取）`,
             type: "info",
           });
           continue;
-        }
-
-        const gained = new Map();
-        let claimed = 0;
-        for (const missionId of ids) {
-          if (shouldStop.value) break;
-          try {
-            const resp = await tokenStore.sendMessageWithPromise(
-              tokenId,
-              "activity_claimtaskreward",
-              { activityId: activity.activityId, missionId },
-              8000,
-            );
-            for (const [itemId, value] of sumRewardItems(resp)) {
-              gained.set(itemId, (gained.get(itemId) || 0) + value);
-            }
-            claimed++;
-          } catch (e) {
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${name} 领取档位 ${missionId} 失败: ${e?.message || e}`,
-              type: "error",
-            });
-          }
-          await new Promise((resolve) => setTimeout(resolve, 150));
         }
 
         const gainedText =
@@ -5489,11 +5487,11 @@ const claimFishRewards = async () => {
                     `${ITEM_NAMES[itemId] || itemId}×${value}`,
                 )
                 .join("、");
-        rows.push([name, `${reached}`, `${claimed}/${ids.length}`, gainedText]);
+        rows.push([name, `${claimed}`, gainedText]);
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${name} 金鱼道具领取完成: ${claimed}/${ids.length} 档`,
-          type: claimed > 0 ? "success" : "warning",
+          message: `${name} 金鱼道具领取完成: ${claimed} 档`,
+          type: "success",
         });
       } catch (e) {
         addLog({
@@ -5513,8 +5511,8 @@ const claimFishRewards = async () => {
         time: new Date().toLocaleTimeString(),
         message: `【一键领金鱼道具】${rows.length} 个账号`,
         table: {
-          header: "一键领金鱼道具（悬赏档位奖励）",
-          columns: ["账号", "已达成档位", "本次领取", "获得道具"],
+          header: "一键领金鱼道具（盐罐达标奖励）",
+          columns: ["账号", "本次领取", "获得道具"],
           rows,
         },
         type: "info",
@@ -5529,10 +5527,10 @@ const claimFishRewards = async () => {
 };
 
 // =====================
-// 中秋揽月：消耗蜜饯（itemId 5286）投票
+// 道具投票：消耗蜜饯（元旦活动 itemId 5303）投票
 // 命令 autumn_useitem {itemNum}，响应的 roleAutumn.distance 为投后距离
 // =====================
-const AUTUMN_ITEM_ID = 5286;
+const AUTUMN_ITEM_ID = 5303;
 const AUTUMN_VOTE_LOG_KEY = "autumn_vote_log_v1";
 const autumnVoteCount = ref(1);
 const autumnVoteLoading = ref(false);
@@ -5570,21 +5568,37 @@ const addAutumnTodayVotes = (tokenId, count) => {
 
 const autumnQueryLoading = ref(false);
 
-// 排行榜里找本人记录（distance/score 即已投蜜饯数）
+// 排行榜里找本人记录（distance/score 即已投蜜饯数; 排名优先取响应顶层的 myRank）
 const pickAutumnRankEntry = (resp, roleId) => {
   const list = resp?.list || resp?.roleList || resp?.rankList || [];
   if (!Array.isArray(list)) return null;
   const rid = String(roleId);
-  return (
-    list.find(
-      (item) =>
-        String(item?.roleId ?? item?.roleID ?? "") === rid ||
-        String(item?.id ?? "") === rid,
-    ) || null
+  const index = list.findIndex(
+    (item) =>
+      String(item?.roleId ?? item?.roleID ?? "") === rid ||
+      String(item?.id ?? "") === rid,
   );
+  if (index === -1) return null;
+  return { entry: list[index], index: index + 1 };
 };
 
-// 查询已选账号的：剩余蜜饯（服务端道具 5286）+ 已投蜜饯（服务端排行榜 distance）
+// 查询当前排名（未上榜/查询失败返回 "—"）
+const fetchAutumnRank = async (tokenId) => {
+  try {
+    const rankResp = await tokenStore.sendMessageWithPromise(
+      tokenId,
+      "autumn_getrolerank",
+      {},
+      10000,
+    );
+    const mine = rankResp?.myRank || rankResp?.body?.myRank || null;
+    const rankNo = Number(mine?.rank ?? NaN);
+    if (Number.isFinite(rankNo) && rankNo > 0) return `${rankNo}`;
+  } catch (e) {}
+  return "—";
+};
+
+// 查询已选账号的：剩余蜜饯（服务端道具 5303）+ 已投蜜饯 + 当前排名（服务端排行榜）
 const queryAutumnVotes = async () => {
   const targetIds =
     selectedTokens.value.length > 0 ? [...selectedTokens.value] : [];
@@ -5595,7 +5609,7 @@ const queryAutumnVotes = async () => {
   autumnQueryLoading.value = true;
   addLog({
     time: new Date().toLocaleTimeString(),
-    message: `=== 开始查询中秋揽月已投(${targetIds.length}个账号) ===`,
+    message: `=== 开始查询道具投票已投(${targetIds.length}个账号) ===`,
     type: "info",
   });
   const rows = new Array(targetIds.length);
@@ -5614,6 +5628,7 @@ const queryAutumnVotes = async () => {
           const roleId = role.roleId ? String(role.roleId) : null;
 
           let voted = "—";
+          let rank = "—";
           if (roleId) {
             const rankResp = await tokenStore.sendMessageWithPromise(
               tokenId,
@@ -5621,16 +5636,25 @@ const queryAutumnVotes = async () => {
               {},
               10000,
             );
-            const entry = pickAutumnRankEntry(rankResp, roleId);
-            if (entry) {
-              voted = `${Number(entry.distance ?? entry.score ?? 0)}`;
-            }
+            // 未上榜时响应为空对象; 上榜后 myRank 恒存在(可能不在 list 里), 优先用它
+            const found = pickAutumnRankEntry(rankResp, roleId);
+            const mine = rankResp?.myRank || null;
+            const dist = Number(
+              mine?.distance ??
+                found?.entry?.distance ??
+                found?.entry?.score ??
+                rankResp?.roleAutumn?.distance ??
+                NaN,
+            );
+            const rankNo = Number(mine?.rank ?? found?.entry?.rank ?? NaN);
+            if (Number.isFinite(dist)) voted = `${dist}`;
+            if (Number.isFinite(rankNo) && rankNo > 0) rank = `${rankNo}`;
           }
-          rows[index] = [name, `${remain}`, voted];
+          rows[index] = [name, `${remain}`, voted, rank];
         } catch (e) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${name} 查询中秋揽月失败: ${e?.message || e}`,
+            message: `${name} 查询道具投票失败: ${e?.message || e}`,
             type: "error",
           });
         } finally {
@@ -5645,10 +5669,10 @@ const queryAutumnVotes = async () => {
     if (finalRows.length > 0) {
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: `【中秋揽月】${finalRows.length} 个账号（已投取自服务端排行榜 distance，不在榜则显示 —）`,
+        message: `【道具投票】${finalRows.length} 个账号（已投取自服务端排行榜 distance，排名为当前队伍在榜名次，不在榜则显示 —）`,
         table: {
-          header: "中秋揽月已投查询",
-          columns: ["账号", "剩余蜜饯", "已投"],
+          header: "道具投票已投查询",
+          columns: ["账号", "剩余", "已投", "当前排名"],
           rows: finalRows,
         },
         type: "info",
@@ -5656,7 +5680,7 @@ const queryAutumnVotes = async () => {
     }
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `=== 中秋揽月查询完成 ===`,
+      message: `=== 道具投票查询完成 ===`,
       type: "info",
     });
   }
@@ -5671,13 +5695,13 @@ const autumnVote = async () => {
     return;
   }
   if (itemNum <= 0) {
-    message.warning("请输入蜜饯数量");
+    message.warning("请输入投票数量");
     return;
   }
   autumnVoteLoading.value = true;
   addLog({
     time: new Date().toLocaleTimeString(),
-    message: `=== 开始中秋揽月投票(${targetIds.length}个账号, 每个 ${itemNum} 个蜜饯) ===`,
+    message: `=== 开始道具投票(${targetIds.length}个账号, 每个 ${itemNum} 票) ===`,
     type: "info",
   });
   const rows = [];
@@ -5693,18 +5717,19 @@ const autumnVote = async () => {
           roleInfo?.role?.items?.[AUTUMN_ITEM_ID]?.quantity || 0,
         );
         if (owned <= 0) {
+          const rank = await fetchAutumnRank(tokenId);
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${name} 蜜饯不足(现有 ${owned})，已跳过`,
+            message: `${name} 投票道具不足(现有 ${owned})，已跳过${rank === "—" ? "" : `，当前排名 第${rank}`}`,
             type: "warning",
           });
           rows.push([
             name,
             `${autumnTodayVotes(tokenId)}`,
-            "0",
             "—",
             `${owned}`,
-            "蜜饯不足",
+            "道具不足",
+            rank,
           ]);
           continue;
         }
@@ -5713,7 +5738,7 @@ const autumnVote = async () => {
         if (useNum < itemNum) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${name} 输入 ${itemNum} 个超过剩余蜜饯 ${owned}，本次按 ${useNum} 个投票`,
+            message: `${name} 输入 ${itemNum} 票超过剩余 ${owned}，本次按 ${useNum} 票投票`,
             type: "warning",
           });
         }
@@ -5739,23 +5764,25 @@ const autumnVote = async () => {
                 )
                 .join("、");
         addAutumnTodayVotes(tokenId, useNum);
+        // 投票响应不带排名, 补一次排行榜查询（游戏客户端同款流程）
+        const rank = await fetchAutumnRank(tokenId);
         rows.push([
           name,
           `${autumnTodayVotes(tokenId)}`,
-          `${useNum}`,
           `${distance}`,
           `${remain}`,
           gainedText,
+          rank,
         ]);
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${name} 投票成功: 蜜饯 ${useNum} 个，今日已投 ${autumnTodayVotes(tokenId)}，当前距离 ${distance}，剩余蜜饯 ${remain}（服务端 itemNum=${roleAutumn.itemNum ?? "-"}, lastUseItemNum=${roleAutumn.lastUseItemNum ?? "-"}）`,
+          message: `${name} 投票成功: 投出 ${useNum} 票，今日已投 ${autumnTodayVotes(tokenId)}，当前距离 ${distance}，剩余 ${remain}${rank === "—" ? "，未上榜" : `，当前排名 第${rank}`}（服务端 itemNum=${roleAutumn.itemNum ?? "-"}, lastUseItemNum=${roleAutumn.lastUseItemNum ?? "-"}）`,
           type: "success",
         });
       } catch (e) {
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${name} 中秋揽月投票失败: ${e?.message || e}`,
+          message: `${name} 道具投票失败: ${e?.message || e}`,
           type: "error",
         });
       } finally {
@@ -5768,16 +5795,16 @@ const autumnVote = async () => {
     if (rows.length > 0) {
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: `【中秋揽月】${rows.length} 个账号`,
+        message: `【道具投票】${rows.length} 个账号`,
         table: {
-          header: "中秋揽月投票（消耗蜜饯）",
+          header: "道具投票",
           columns: [
             "账号",
-            "今日已投(本工具)",
-            "本次投票",
+            "今日已投",
             "当前距离",
-            "剩余蜜饯",
+            "剩余",
             "获得道具",
+            "当前排名",
           ],
           rows,
         },
@@ -5786,7 +5813,7 @@ const autumnVote = async () => {
     }
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `=== 中秋揽月投票结束 ===`,
+      message: `=== 道具投票结束 ===`,
       type: "info",
     });
   }
@@ -5944,7 +5971,14 @@ const editingGroupId = ref(null);
 const editingGroupName = ref("");
 const editingGroupColor = ref("");
 const taskScheduleSelectedGroupIds = ref([]); // 定时任务中通过分组按钮选中的分组ID列表
-const showOnlySelectedGroupTokens = ref(false); // 仅显示已选择分组的账号
+// 仅显示已选择分组的账号（勾选状态持久化, 刷新后保持）
+const GROUP_ONLY_KEY = "batchOnlySelectedGroup";
+const showOnlySelectedGroupTokens = ref(
+  localStorage.getItem(GROUP_ONLY_KEY) === "1",
+);
+watch(showOnlySelectedGroupTokens, (v) => {
+  localStorage.setItem(GROUP_ONLY_KEY, v ? "1" : "0");
+});
 const groupColors = [
   "#1677ff", // 蓝色
   "#52c41a", // 绿色
